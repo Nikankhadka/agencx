@@ -423,7 +423,10 @@ live in the ticket files, not here.
   confirm screen, and the owner bootstrap `ordering` field. Slice B merged as
   a2e318e (2026-12-04) and delivered migration 0039, the order/order_lines/leads
   kernel, O-/Q- references, the extended order lookup, the seven owner order
-  actions, and the lead list. Slices C-H not started. See
+  actions, and the lead list. Slice C merged as 1f6bbbe (2026-12-04) and
+  delivered the capacity kernel behind one hold lifecycle (stock, throughput,
+  slots, resources), the reserve/commit/release seam inside the order
+  transaction, and migration 0040. Slices D-H not started. See
   [32-selling-modes.md](spec/active/32-selling-modes.md).
 
 ## Spec status
@@ -436,7 +439,7 @@ live in the ticket files, not here.
 | [spec/active/29-source-first-onboarding.md](spec/active/29-source-first-onboarding.md) | `Active - awaiting review` | Source-first onboarding, review sheet, pricing wording, crawl speed (slices A-D, owner-name skip chip removed) |
 | [spec/active/30-chat-catalog-full-list.md](spec/active/30-chat-catalog-full-list.md) | `Active - awaiting review` | Chat catalog boundary at 20 offerings plus the business-page link |
 | [spec/active/31-review-surface-refinement.md](spec/active/31-review-surface-refinement.md) | `Active - awaiting review` | Review surface refinement, slices A-F plus the review fixes and the category panel pass |
-| [spec/active/32-selling-modes.md](spec/active/32-selling-modes.md) | `Active - in progress` | Selling modes, inferred lead capture, one order object, capacity kernel, scheduling and calendar, owner console, payments ledger (slices A-H) |
+| [spec/active/32-selling-modes.md](spec/active/32-selling-modes.md) | `Active - in progress` | Selling modes, inferred lead capture, one order object, capacity kernel, scheduling and calendar, owner console, payments ledger (slices A-H; A/B/C merged - A 786ee96, B a2e318e, C 1f6bbbe) |
 | [archived tickets](../archive/phase1-complete/README.md) | `Done - merged` | All delivered feature, deployment, and supporting phases, including M-7 and the 23-28 refinement batch |
 
 Phase 1 is not called fully complete until the active refinement items

@@ -1,6 +1,6 @@
 # 32: Selling modes, lead capture, and the order kernel
 
-**Status:** Active - in progress - slice A merged as 786ee96; slice B merged as a2e318e; slice C built on feat/32-slice-c-capacity-kernel; slices D-H not started.
+**Status:** Active - in progress - slices A-C merged (A 786ee96, B a2e318e, C 1f6bbbe); slices D-H not started.
 **Phase 2 area:** Onboarding, lead capture, ordering, booking, quotes, stock, calendar, owner console, payments ledger.
 
 Depends on ticket 29 (source-first onboarding) and ticket 31 (review
@@ -1243,18 +1243,21 @@ Slice B ships no HTTP order-create route and no lead-create route; those are
 service seams for the agent tools in slice F. The owner routes are the two
 reads and the seven state actions.
 
-### Slice C (built)
+### Slice C (merged)
 
-Built on `feat/32-slice-c-capacity-kernel` off `development` at `cd2d6a2`.
+Merged into `development` on 2026-12-04 as `1f6bbbe`, fast-forwarded from
+`feat/32-slice-c-capacity-kernel` (branched off `development` at `cd2d6a2`).
+The review fix landed as part of the amended slice commit.
 
 - `make migrate`: applied `0040_capacity_kernel.sql` to the dev database.
 - Targeted: `docker compose run --rm backend pytest tests/test_capacity_service.py
   tests/test_orders_service.py tests/test_rls.py tests/test_migrations.py
-  tests/test_operator_export_offboard_db.py -q` -> 59 passed.
-- `make lint-backend` (ruff + import-linter): all checks passed, 3 contracts kept.
-- `make format-check`: 278 files already formatted.
-- `make typecheck-backend`: success, 274 source files.
-- Full `make test-backend`: 1724 passed.
+  tests/test_operator_export_offboard_db.py -q` -> 59 passed (before the review fix).
+- Full `make ci` at `1f6bbbe`: green. Frontend eslint + `check:tokens` clean; backend
+  ruff all checks passed and import-linter 3 contracts kept; frontend `tsc --noEmit`
+  and backend mypy clean (274 source files); frontend vitest 447 passed (44 files);
+  backend pytest 1727 passed; `ruff format --check` 278 files already formatted;
+  Next.js production build compiled successfully.
 
 Slice C covers the stock `none` / `flag` / `counted` modes, per-unit and
 per-order holds, throughput/slot/resource requirements, and the hold lifecycle.
