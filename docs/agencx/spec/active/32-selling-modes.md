@@ -1,6 +1,6 @@
 # 32: Selling modes, lead capture, and the order kernel
 
-**Status:** Active - in progress - slices A-E merged (A 786ee96, B a2e318e, C 1f6bbbe, D db01790, E 4c85c70); slices F-H not started.
+**Status:** Active - in progress - slices A-F merged (A 786ee96, B a2e318e, C 1f6bbbe, D db01790, E 4c85c70, F 728365a); slices G-H not started.
 **Phase 2 area:** Onboarding, lead capture, ordering, booking, quotes, stock, calendar, owner console, payments ledger.
 
 Depends on ticket 29 (source-first onboarding) and ticket 31 (review
@@ -1422,11 +1422,26 @@ Residuals, recorded rather than fixed here:
   slice's screen contract names only Mark paid.
 - No screenshots at 360 or 1024 yet; the visual pass lands with slices G and H.
 
-### Slice F (built, reviewed, fixes applied, awaiting acceptance)
+### Slice F (merged)
 
-Built on `feat/32-slice-f-agent-tools` off `development` at `5e2a4ac`, then
-amended after the first review. One squashed commit; not merged. This branch is
-the one tester, so DB tests ran serially.
+Merged into `development` on 2026-12-04 as `728365a`, fast-forwarded from
+`feat/32-slice-f-agent-tools` (branched off `development` at `5e2a4ac`). One
+squashed commit, amended after the first review; the review session's memory
+note was folded into the slice, so the branch carried a single commit. The
+branch was never pushed, so it was deleted locally only. It was the one tester,
+so DB tests ran serially.
+
+Gate at `728365a`:
+
+- Targeted: `docker compose run --rm backend pytest tests/test_order_tools.py
+  -q` -> 49 passed (43 at the first tip, plus the six added consent cases). The
+  wider targeted set was 111 passed at the first tip.
+- `make lint`, `make format-check`, `make typecheck`: green.
+- Full `make test`: 1813 backend passed, 460 frontend passed (46 files).
+- `make build`: Next.js production build compiled successfully.
+- `npm run gen:types -- --check`: `frontend/src/lib/api-types.ts` is up to date
+  (no route or schema change).
+- `make ci`: green. No migration was added.
 
 Review fixes in the amended commit:
 
@@ -1460,16 +1475,6 @@ Review fixes in the amended commit:
   failed reserve, a token minted for one offering used on another, the
   stock-only rejection, the lead-time rejection, the capacity re-check, and the
   payment-link price-gate case.
-
-- Targeted: `docker compose run --rm backend pytest tests/test_order_tools.py
-  -q` -> 49 passed at the amended tip (43 at the first tip, plus the six added
-  consent cases). The wider targeted set was 111 passed at the first tip.
-- `make lint`, `make format-check`, `make typecheck`: green.
-- Full `make test`: 1813 backend passed, 460 frontend passed (46 files).
-- `make build`: Next.js production build compiled successfully.
-- `npm run gen:types -- --check`: `frontend/src/lib/api-types.ts` is up to date
-  (no route or schema change).
-- No migration was added.
 
 What landed, in product terms:
 
@@ -1550,25 +1555,42 @@ Delivery notes:
 
 Residuals, recorded rather than fixed here:
 
-- No magic link. `get_order_status` needs the reference plus matching contact.
-- There is no refund on cancel; refund policy is a founder decision.
+- A slot token is bound to one offering, so a multi-offering order cannot share
+  one token; it orders separately this slice. A future token could carry a set
+  of offerings.
+- Identity is name plus email because conversations carry no phone column, so a
+  phone-only customer cannot order yet (the spec's "name plus one contact" is
+  narrower in practice).
+- The consent gate is deliberately conservative: the customer's own last
+  message must *start with* a whole affirmative phrase. Unusual wording is
+  refused with `confirmation_required` and re-asked rather than guessed at.
+- Magic link order lookup is not built; `get_order_status` needs the same
+  conversation or a supplied email matching the linked conversation, plus the
+  reference.
+- Cancel has no automatic refund policy; a paid deposit stays on the ledger
+  until the owner refunds it. That is a founder decision, not an omission.
+- The agent tools write orders and holds as `tenant_admin` after server-side
+  gates (D54). The handler, not the model, checks ordering config, identity,
+  open-order state, and confirmation consent.
+- Slot verification uses the tenant default lead time, not a per-offering lead
+  raised after the token was minted, so a later config change on one offering
+  is not honoured by an existing token.
+- A too-soon slot is reported as `slot_expired` (not `slot_taken`), with fresh
+  alternatives returned so the model can offer another time.
+- The price gate accepts server amounts that order-tool results returned; the
+  inspection provenance does not cite order-tool results yet, so an order-tool
+  amount is allowed rather than evidenced.
+- No E2E coverage or 360/1024 screenshots until slices G and H; the agent-level
+  test script drives `check_availability`/`start_order` through the real graph,
+  but the acceptance matrix waits for H.
 - The payment link is the slice E payment UUID page, not a provider-hosted
   link. Card and hosted checkout remain out of scope.
-- A slot token is bound to one offering. A multi-offering order cannot share
-  one token, so it orders separately this slice; a future token could carry a
-  set of offerings.
 - Reschedule moves interval holds only. A product order's stock hold stays
   where confirmation put it, which is correct for a pickup-time change and is
   the recorded ceiling.
-- Identity is name plus email today. Conversations have no phone column, so a
-  phone-only customer cannot order until that lands (the spec's "name plus one
-  contact" is narrower in practice).
 - `update_order` is only reachable for a draft. The chat's `start_order` path
   lands confirmed or pending owner; drafts currently come from outside chat,
   and the quote flow will exercise the draft path.
-- No E2E coverage until slice H; the agent-level test script drives
-  `check_availability`/`start_order` through the real graph, but the acceptance
-  matrix waits for H.
 
 ## ADRs
 
