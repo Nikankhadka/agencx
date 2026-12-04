@@ -1203,6 +1203,9 @@ Residuals, recorded rather than fixed here:
 - Two payload fields are additive to the pinned shape: `candidates` on the
   inference (the spec's medium-confidence case needs to offer two) and
   `defaults` on the stage card (the Orders timing follow-up writes one).
+- The correction path is Edit -> pick -> Save (2-3 taps), so locked decision 4's
+  "one tap" is not literal in the shipped card. The E2E pins the two-tap switch;
+  no code change is made here.
 
 ### Slice B (merged)
 

@@ -418,8 +418,8 @@ live in the ticket files, not here.
   object with capacity holds for stock, kitchen throughput, slots, and
   resources, a Board/Calendar view, channel-agnostic leads, and a payments
   ledger. Slice A merged as 786ee96 (2026-11-17) after four review rounds and
-  delivered deterministic selling-mode inference, one-tap confirm and
-  correction, `config.ordering`, the `[Go live] [Edit]` read-back on the
+  delivered deterministic selling-mode inference, one-tap confirm and a
+  correction path from the same card, `config.ordering`, the `[Go live] [Edit]` read-back on the
   confirm screen, and the owner bootstrap `ordering` field. Slice B merged as
   a2e318e (2026-12-04) and delivered migration 0039, the order/order_lines/leads
   kernel, O-/Q- references, the extended order lookup, the seven owner order

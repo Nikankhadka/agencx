@@ -210,8 +210,9 @@ planned; the broader R-3 schema audit stays separate.
   "asked" and "configured" cannot disagree. It is idempotent on its own body: a
   retried POST with the same payload returns the state it already produced
   instead of appending a second reply. `capabilities` is strict (an unknown
-  axis is `422`); `labels` is tolerant (unknown keys are dropped and a missing
-  key takes the neutral default); `defaults` is strict one level down, with a
+  axis is `422`); `labels` is tolerant (unknown keys are dropped; an omitted key
+  keeps the mode preset's wording, and the neutral default only fills a key the
+  preset does not name); `defaults` is strict one level down, with a
   closed key set, so an unknown default key or an out-of-range value is `422`.
   A confirmed onboarding is not a `409` here: the same route is the correction
   door, and a live tenant's POST rewrites the config without growing the

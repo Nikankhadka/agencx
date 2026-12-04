@@ -466,8 +466,8 @@ conversation IS the product.
   and before the first missing required beat, one card confirms the inferred
   selling mode in the owner's own words, with confirm and change views. The
   confirm screen reads the stored config back with an Edit affordance rather
-  than repeating the inference sentence, and a correction there is applied in
-  one tap. Then it asks only the required beats the source did not answer
+  than repeating the inference sentence, and a correction is saved from the
+  same card. Then it asks only the required beats the source did not answer
   (business name, type, headcount, hours, what they sell) followed by the
   existing optional beats, then confirms. Business type drives questions from
   config, never code (I8). The
