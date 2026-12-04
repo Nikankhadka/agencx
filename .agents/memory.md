@@ -635,3 +635,18 @@
 
 - **Convention: when an E2E stub copies server output, pin the copy in the backend suite.** A mock sentence is a claim about the server; without a backend test holding the same string, a changed clause leaves a green suite that asserts a sentence nothing emits.
 - **Convention: a bug in what the card *sends* needs an E2E pin, not only a unit test on the payload builder.** The builder was correct to accept stored labels; the defect was the call site not passing them. The unit test could not see that, the spec saving through the real card could.
+
+## Ticket 32 slice C landing - capacity kernel merged (2026-12-04)
+
+### Decisions
+
+- **Decision: `capacity.available` never writes; expiry is filtered in the sums.** Every availability sum adds `(expires_at is null or expires_at > now())` for held rows, so a customer-role read is safe under the owner-only with-check; `expire_holds` is owner cleanup invoked on reserve, not on read. The interval sum treats a held row as occupying only until its TTL, while a committed row always occupies.
+- **Decision: the per-order requirement dedupes on `(offering_id, pool_id)`, not on the order line.** Two lines of the same offering charge the per-order hold once; two different offerings sharing one per-order pool still sum their requirements under the shared pending key.
+
+### Gotchas
+
+- **Gotcha: `wren_test` is one hardcoded session database, so two concurrent backend pytest runs in this repo destroy each other.** One session's `migrated_db` fixture drops and recreates `wren_test` while the other is running, which surfaces as duplicate tenant slugs (`t003-rls-tenant-a`), FK violations on `users`/`conversations`, or `InvalidCatalogNameError: database "wren_test" does not exist`. Before treating such failures as real, check `ps aux` / `docker ps` for another `make test-backend` or `backend-run` container and rerun once alone; a clean rerun is the discriminator, not a code fix.
+
+### Conventions
+
+- **Convention: a slice commit is amended with its review fix and the amended hash is the merge hash, recorded in the ticket, progress row, and spec index together.** `make ci` evidence in the spec is the gate run at that final hash (backend 1727, frontend 447 at C).
