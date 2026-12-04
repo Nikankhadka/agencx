@@ -290,3 +290,41 @@ service reads `availability_rules`, `availability_exceptions`, and live holds.
   before `ends_at`, is `422`. Naive timestamps are treated as UTC. This is the
   only availability write in the slice; availability reads are a service seam
   the chat tools use in slice F, with no HTTP route of their own.
+
+## Payments (32, slice E)
+
+Owner routes use `require_owner` and run inside `tenant_context`; RLS is the
+second boundary. The public read resolves the tenant by slug and then reads the
+one row as the customer role.
+
+- `GET /api/payments?state=` answers the ledger, newest first, capped at 200.
+  Each row carries the payment fields plus `order_ref`, so the Money screen can
+  name the order without a second request. `state` is checked against the
+  table's closed set; an unknown value is `422`.
+- `POST /api/payments/{id}/mark-paid` settles one row idempotently. A paid or
+  refunded row is returned unchanged; an unknown or another tenant's payment is
+  `404`.
+- `POST /api/payments/{id}/refund` is an addition to the spec's API list: the
+  slice explicitly delivers refunds, and the owner needs a row-level action for
+  them. The JSON body is optional `{amount_cents}`; the service defaults to the
+  full remaining amount and caps it at what is left on the payment and on the
+  order. Only a paid, non-refund row can be refunded. Nothing refundable is
+  `409`, as is an unpaid row; an unknown row is `404`. The response is the new
+  `refund` row.
+- `POST /api/orders/{id}/mark-paid` is the owner's "I collected the money"
+  action. It settles every `due` or `processing` row for the order in one
+  transaction; an order with no ledger rows gets one `full` paid row for its
+  total. It is idempotent and returns the full order detail. An unknown or
+  another tenant's order is `404`.
+- `GET /api/orders/{id}` now carries `payments`, the ledger rows for the order
+  (default `[]`); the summary list shape is unchanged.
+- `GET /api/public/tenant/{slug}/payment/{payment_id}` is the public pay page's
+  only read. It returns exactly business name, slug, order reference, kind,
+  amount, currency, state, and paid time. An unknown slug, an unknown payment,
+  or a payment belonging to another tenant is `404`. No card data is returned.
+  The token is the payment id for now; a signed token replaces it when provider
+  payment links arrive.
+
+The ledger carries no card data and no route accepts a caller-computed total:
+the payment rows are written from the order total, and a refund only names an
+optional amount that the service caps.

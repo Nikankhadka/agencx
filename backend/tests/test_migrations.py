@@ -26,6 +26,7 @@ EXPECTED_TABLES = {
     "quotes",
     "orders",
     "order_lines",
+    "payments",
     "leads",
     "escalations",
     "eval_runs",
@@ -92,8 +93,9 @@ async def test_all_migrations_recorded(superuser_conn: asyncpg.Connection[Any]) 
     # adds ticket 32 slice B's order state/lines, leads, offering ordering axes,
     # and the quotes lifecycle extension; 0040 adds ticket 32 slice C's capacity
     # pools, offering requirements, holds, and stock adjustments; 0041 adds
-    # ticket 32 slice D's weekly availability rules and absolute exceptions.
-    assert len(on_disk) == 41, "expected migrations 0001-0041"
+    # ticket 32 slice D's weekly availability rules and absolute exceptions;
+    # 0042 adds ticket 32 slice E's payments ledger.
+    assert len(on_disk) == 42, "expected migrations 0001-0042"
     applied = await superuser_conn.fetch("select version from schema_migrations order by version")
     assert [r["version"] for r in applied] == on_disk
 

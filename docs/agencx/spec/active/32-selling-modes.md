@@ -1,6 +1,6 @@
 # 32: Selling modes, lead capture, and the order kernel
 
-**Status:** Active - in progress - slices A-D merged (A 786ee96, B a2e318e, C 1f6bbbe, D db01790); slices E-H not started.
+**Status:** Active - in progress - slices A-D merged (A 786ee96, B a2e318e, C 1f6bbbe, D db01790); slice E built, awaiting review; slices F-H not started.
 **Phase 2 area:** Onboarding, lead capture, ordering, booking, quotes, stock, calendar, owner console, payments ledger.
 
 Depends on ticket 29 (source-first onboarding) and ticket 31 (review
@@ -1314,6 +1314,97 @@ Residuals, recorded rather than fixed here:
   so `0` means "use the default".
 - No route-level httpx test for `/api/schedule` or the 31-day / `422` guards; the
   pure helper is tested and the service seam covers behavior. E2E is slice H.
+
+### Slice E (built, awaiting review)
+
+Built on `feat/32-slice-e-payments-ledger` off `development` at `7361efc`.
+One squashed commit; not merged, so no merge hash is claimed here.
+
+- `make migrate`: applied `0042_payments.sql` to the dev database.
+- Targeted (post-review): `docker compose run --rm backend pytest
+  tests/test_payments_ledger.py tests/test_rls.py tests/test_orders_service.py
+  tests/test_migrations.py -q` -> 52 passed. `tests/test_payments_ledger.py`
+  collects 12.
+- `make lint`, `make format-check`, `make typecheck`: green.
+- Full `make test`: 1757 backend passed, 460 frontend passed (46 files).
+- `make build`: Next.js production build compiled successfully; the route table
+  includes `/money` and `/[slug]/pay/[token]`.
+- `npm run gen:types` refreshed `frontend/src/lib/api-types.ts`.
+
+What landed, in product terms:
+
+1. The ledger opens when an order is first confirmed. The opening rows are
+   written in the order's own transaction, so a failed confirmation leaves no
+   stray ledger. A deposit percentage in the tenant's ordering defaults decides
+   the shape: a full row, a deposit plus balance, or a deposit for the whole
+   total. Integer cents only, and the balance carries the remainder so the two
+   rows always add up to the order total exactly.
+2. Marking one payment paid is idempotent: a paid or refunded row returns
+   unchanged, and the order's cached payment state is recomputed after every
+   ledger write.
+3. The owner's order-level "mark paid" settles every open row in one
+   transaction. A legacy order with no ledger at all gets one full paid row;
+   a zero-total legacy order is left unchanged rather than given a zero-dollar
+   row. A second call adds nothing.
+4. A refund can only target a paid, non-refund row. It defaults to the full
+   remaining amount and is capped at what is left on that payment and on the
+   order; nothing refundable is a conflict. One refund row is written and the
+   projection follows.
+5. The order payment state is derived in this order: fully refunded, partially
+   refunded, all non-refund rows paid, deposit paid with a balance still due,
+   deposit due, otherwise unpaid.
+6. The owner can list the ledger, mark one row paid, refund one row, and mark a
+   whole order paid. Unknown or another tenant's rows are not found. The order
+   detail now carries its `payments`; the summary list is unchanged.
+7. The public pay page reads one payment by slug and id as the customer role
+   and returns only the fields the page renders. There is no card data.
+8. `payments` is Shape A: customer read, owner write, platform-admin read, with
+   the `touch_updated_at` trigger.
+9. `/money` reads the ledger per state (due, paid, refunded), merges the three
+   capped lists, and shows To collect, Collected, and Refunds. Mark paid posts
+   the owner order route and refetches all three. The page has loading,
+   `role="alert"` error, and empty states. The nav entry stays with slice G.
+10. `/[slug]/pay/[token]` is read-only. Due says Pay in person and that nothing
+    is charged; paid shows the amount and date; refunded shows the refunded
+    state; an unknown slug or token shows a clean not-found card.
+
+Delivery notes:
+
+- Hardening after review: every ledger writer now locks the order row first and
+  the payment row second, and `settle_order` locks an order's payment rows in
+  ascending id order, closing both the projection lost-update and the
+  lock-order deadlock path. `_projection` locks the order before reading the
+  ledger, `create_for_order` derives the opening state from the ledger instead
+  of hardcoding `deposit_due`, and a zero-total legacy order with no ledger is
+  left untouched. The refund cap is pinned by a test (a 600 payment refunded
+  with 9999 writes 600), and a two-connection concurrency test proves two
+  payments on one order both end paid. The payments RLS policies are explicit
+  per command: customer/owner select, owner-only insert and update with checks,
+  platform-admin select, and no delete policy.
+- `POST /api/payments/{id}/refund` and
+  `GET /api/public/tenant/{slug}/payment/{payment_id}` are additions to the
+  spec's API list, needed by the refund delivery and the pay page. Both are
+  recorded in `api-contract.md`.
+- The pinned `payments` block has no parent-payment column, so refund
+  attribution rides `provider_ref` as `refund:<payment id>:<nonce>`. That keeps
+  partial refunds countable per payment without altering the pinned DDL.
+- `money` joined `RESERVED_SLUGS` because a route group does not segment the
+  URL; without it a tenant could claim `/money`.
+
+Residuals, recorded rather than fixed here:
+
+- `capabilities.payment` (`now` / `later` / `deposit`) does not change ledger
+  creation yet; the ledger shape is driven by `deposit_bps` alone. Slice F or a
+  later ticket can make pay-later skip the opening rows.
+- The Money nav entry and the four-destination nav land with slice G.
+- The pay token is the payment UUID. A signed token replaces it when provider
+  payment links arrive (slice F).
+- The customer chat payment card and the read-only order page land with slice F.
+- The owner's refund action has an API route but no button on `/money`; the
+  slice's screen contract names only Mark paid.
+- The Money screen reads each state separately, but each read is still capped
+  at 200 rows, so a single state is capped at 200; pagination per state arrives
+  with the console pass in slice G.
 
 ## ADRs
 

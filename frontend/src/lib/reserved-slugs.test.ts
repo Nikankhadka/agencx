@@ -29,6 +29,7 @@ const RESERVED_SLUGS = new Set([
   "home",
   "knowledge",
   "login",
+  "money",
   "onboarding",
   "pricing",
   "privacy",

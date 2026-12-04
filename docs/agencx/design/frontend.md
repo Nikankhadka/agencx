@@ -788,6 +788,25 @@ Slice G owns the Work tabs (Board/Calendar/Requests/Products), the four-
 destination nav, and every booking action. Until then `/work` redirects to
 `/work/calendar` and the console nav stays Home, Chats, Business.
 
+### S5 - Money (32 slice E)
+
+The Money ledger is one flat `GET /api/payments` read split into three groups
+by a browser-free helper in `frontend/src/lib/payments.ts`: **To collect**
+(`due` and `processing`), **Collected** (paid non-refund rows), and **Refunds**
+(refund rows). Each row is a `Card` naming the order reference, the kind in
+product language (Deposit, Balance, Payment, Refund), and the amount through
+`money.ts`. A To collect row carries one `Mark paid` button that posts the
+owner order mark-paid route and refetches the list; the screen shows loading,
+an `role="alert"` error, and an `EmptyState` when the ledger is empty. Slice G
+owns the nav entry; until then the screen is reachable at `/money`.
+
+The public pay page at `/{slug}/pay/{token}` is read-only and has no card form.
+A due row states the amount, **Pay in person**, and that the business records
+payments in person with nothing charged on the page. A paid row shows the
+amount and the paid date; a refunded row shows the refunded state. An unknown
+slug or token renders one calm not-found card. The token is the payment UUID
+for now; a signed token replaces it when provider payment links arrive.
+
 ### Tenant console shell (nav re-cut, E-1/E-2)
 
 Nav re-cut to **Home**, **Chats** and **Business** (E-1, D21) - the sidebar at

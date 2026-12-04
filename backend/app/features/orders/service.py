@@ -17,6 +17,7 @@ from uuid import UUID
 import asyncpg
 
 from app.features.capacity import service as capacity_service
+from app.features.payments import service as payments_service
 from app.pricing.engine import Selection, SelectionError, compute_quote
 from app.shared import db
 
@@ -398,6 +399,10 @@ async def _move(
 
     if target == "confirmed":
         await capacity_service.commit(conn, tenant_id, order_id)
+        # The ledger opens in the same transaction as confirmation: a failure
+        # here rolls the state move, the capacity commit, and the payment rows
+        # back together.
+        await payments_service.create_for_order(conn, tenant_id, order_id)
     elif target in {"cancelled", "declined", "expired"}:
         # no_show deliberately keeps a committed slot; only these three edges
         # stop counting.
@@ -422,4 +427,5 @@ async def _fetch_order(
         order_id,
     )
     order["lines"] = [_line_row(line) for line in lines]
+    order["payments"] = await payments_service.fetch_for_order(conn, tenant_id, order_id)
     return order

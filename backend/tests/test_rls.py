@@ -144,6 +144,12 @@ async def _seed_tenant(conn: asyncpg.Connection[Any], slug: str, name: str) -> u
         order_id,
     )
     await conn.execute(
+        "insert into payments (tenant_id, order_id, kind, amount_cents) "
+        "values ($1, $2, 'full', 500)",
+        tenant_id,
+        order_id,
+    )
+    await conn.execute(
         "insert into leads (tenant_id, intent, customer_name) values ($1, 'contact', 'Seed')",
         tenant_id,
     )
@@ -275,7 +281,7 @@ async def test_tenant_admin_sees_only_own_tenant_everywhere(
     seeded_tenants: SeedTenants,
 ) -> None:
     tables = await _tenant_scoped_tables(superuser_conn)
-    assert len(tables) == 27, f"expected 27 tenant-scoped tables, found {len(tables)}: {tables}"
+    assert len(tables) == 28, f"expected 28 tenant-scoped tables, found {len(tables)}: {tables}"
 
     async with db.tenant_context(seeded_tenants.a_id, "tenant_admin", pool=app_pool) as conn:
         for table, id_col in tables:
@@ -420,6 +426,71 @@ async def test_role_branch_guards_order_line_and_lead_writes(
             "values ($1, 'contact', 'Owner lead')",
             seeded_tenants.a_id,
         )
+
+
+async def test_payments_are_customer_read_owner_write(
+    superuser_conn: asyncpg.Connection[Any],
+    app_pool: db.AppPool,
+    seeded_tenants: SeedTenants,
+) -> None:
+    """0042: the public pay page reads as a customer; only the owner writes.
+
+    The ledger has select/insert/update policies but no delete policy. A
+    customer insert fails the with-check; a customer update or delete matches
+    zero rows because no policy admits the write.
+    """
+    payment_id = await superuser_conn.fetchval(
+        "select id from payments where tenant_id = $1 limit 1", seeded_tenants.a_id
+    )
+    order_id = await superuser_conn.fetchval(
+        "select id from orders where tenant_id = $1 limit 1", seeded_tenants.a_id
+    )
+    async with db.tenant_context(seeded_tenants.a_id, "customer", pool=app_pool) as conn:
+        assert (
+            await conn.fetchval(
+                "select count(*) from payments where tenant_id = $1",
+                seeded_tenants.a_id,
+            )
+            > 0
+        )
+    async with db.tenant_context(seeded_tenants.a_id, "customer", pool=app_pool) as conn:
+        deleted = await conn.fetchval(
+            "delete from payments where tenant_id = $1 and id = $2 returning id",
+            seeded_tenants.a_id,
+            payment_id,
+        )
+        assert deleted is None
+    async with db.tenant_context(seeded_tenants.a_id, "customer", pool=app_pool) as conn:
+        with pytest.raises(
+            asyncpg.exceptions.InsufficientPrivilegeError, match="row-level security"
+        ):
+            await conn.execute(
+                "insert into payments (tenant_id, order_id, kind, amount_cents) "
+                "values ($1, $2, 'full', 100)",
+                seeded_tenants.a_id,
+                order_id,
+            )
+    async with db.tenant_context(seeded_tenants.a_id, "customer", pool=app_pool) as conn:
+        updated = await conn.fetchval(
+            "update payments set state = 'paid' where tenant_id = $1 and id = $2 returning id",
+            seeded_tenants.a_id,
+            payment_id,
+        )
+        assert updated is None
+    async with db.tenant_context(seeded_tenants.a_id, "tenant_admin", pool=app_pool) as conn:
+        inserted = await conn.fetchval(
+            "insert into payments (tenant_id, order_id, kind, amount_cents) "
+            "values ($1, $2, 'full', 100) returning id",
+            seeded_tenants.a_id,
+            order_id,
+        )
+        assert inserted is not None
+        updated = await conn.fetchval(
+            "update payments set state = 'paid' where tenant_id = $1 and id = $2 returning id",
+            seeded_tenants.a_id,
+            payment_id,
+        )
+        assert updated is not None
 
 
 async def test_capacity_is_owner_write_customer_read(

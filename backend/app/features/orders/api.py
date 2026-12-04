@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from app.features.orders import service
 from app.features.orders.schemas import OrderResponse, OrderSummaryResponse
+from app.features.payments import service as payments_service
 from app.shared import auth
 
 router = APIRouter(prefix="/api/orders", tags=["orders"])
@@ -58,6 +59,19 @@ async def _run_action(owner: auth.AuthedTenantAdmin, order_id: UUID, action: str
         ) from exc
     except service.InvalidOrderTransition as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    return OrderResponse(**row)
+
+
+@router.post("/{order_id}/mark-paid", response_model=OrderResponse)
+async def mark_order_paid(order_id: UUID, owner: Owner) -> OrderResponse:
+    try:
+        row = await payments_service.mark_order_paid(
+            tenant_id=owner.tenant_id, order_id=order_id, role=owner.role
+        )
+    except payments_service.PaymentOrderNotFound as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="order not found"
+        ) from exc
     return OrderResponse(**row)
 
 

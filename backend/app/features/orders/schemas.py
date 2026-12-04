@@ -13,6 +13,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.features.payments.schemas import PaymentResponse
+
 FulfillmentMode = Literal[
     "in_house", "pickup", "delivery", "onsite", "remote", "digital", "shipping"
 ]
@@ -89,3 +91,4 @@ class OrderResponse(OrderSummaryResponse):
     model_config = ConfigDict(extra="forbid")
 
     lines: list[OrderLineResponse]
+    payments: list[PaymentResponse] = Field(default_factory=list)

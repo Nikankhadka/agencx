@@ -1,6 +1,7 @@
 import { createServerClient } from "@supabase/ssr";
 import { cookies, headers } from "next/headers";
 import { authCookieOptions } from "./auth-cookie";
+import type { PublicPayment } from "./payments";
 import { serverPublicConfig } from "./public-config";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
@@ -144,6 +145,27 @@ export async function resolveStorefrontBySlug(slug: string): Promise<StorefrontD
   const res = await fetchServerApi(`/api/public/tenant/${encodeURIComponent(slug)}/storefront`);
   if (!res.ok) throw new Error(`storefront resolve failed: ${res.status}`);
   return (await res.json()) as StorefrontData;
+}
+
+/**
+ * 32 slice E: the read-only pay page's data. Returns null for an unknown slug,
+ * an unknown payment, a payment from another tenant, or a malformed token, so
+ * the page renders one calm not-found state instead of throwing.
+ */
+export async function resolvePublicPayment(
+  slug: string,
+  token: string,
+): Promise<PublicPayment | null> {
+  try {
+    const res = await fetchServerApi(
+      `/api/public/tenant/${encodeURIComponent(slug)}/payment/${encodeURIComponent(token)}`,
+    );
+    if (res.status === 404) return null;
+    if (!res.ok) return null;
+    return (await res.json()) as PublicPayment;
+  } catch {
+    return null;
+  }
 }
 
 /**

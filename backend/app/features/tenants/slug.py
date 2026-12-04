@@ -41,6 +41,7 @@ RESERVED_SLUGS = frozenset(
         "home",
         "knowledge",
         "login",
+        "money",
         "onboarding",
         "pricing",
         "privacy",

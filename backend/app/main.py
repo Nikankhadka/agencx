@@ -22,6 +22,8 @@ from app.features.knowledge.api import router as knowledge_router
 from app.features.leads.api import router as leads_router
 from app.features.onboarding.api import router as onboarding_router
 from app.features.orders.api import router as orders_router
+from app.features.payments.api import public_router as payments_public_router
+from app.features.payments.api import router as payments_router
 from app.features.platform.api import router as platform_router
 from app.features.pricing.api import router as pricing_router
 from app.features.scheduling.api import router as scheduling_router
@@ -207,6 +209,7 @@ app.add_middleware(
 app.include_router(tenants_router)
 app.include_router(platform_router)
 app.include_router(public_router)
+app.include_router(payments_public_router)
 app.include_router(business_public_router)
 app.include_router(onboarding_router)
 app.include_router(knowledge_router)
@@ -217,6 +220,7 @@ app.include_router(escalations_router)
 app.include_router(pricing_router)
 app.include_router(dashboards_router)
 app.include_router(orders_router)
+app.include_router(payments_router)
 app.include_router(leads_router)
 app.include_router(scheduling_router)
 

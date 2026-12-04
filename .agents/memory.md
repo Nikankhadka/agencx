@@ -668,3 +668,38 @@
 ### Gotchas
 
 - **Gotcha: two agents running `make test` at once collide on the hardcoded `wren_test` database.** The session fixture drops and recreates it, so concurrent DB test runs destroy each other; serialize backend DB test runs.
+
+### Payments and orders (32 slice E, 2026-12-04)
+
+- **The ledger opens inside the confirmation transaction** (32 slice E):
+  `orders/service.py::_move` calls `payments.service.create_for_order` after the
+  capacity commit, so a failed confirmation rolls the order, capacity, and
+  payment rows back together. `create_for_order` is idempotent on any existing
+  payment row, and `orders.payment_state` is recomputed from the ledger after
+  every write - never set by a caller. Deposit bps comes from
+  `tenant_config.config.ordering.defaults`; the balance row carries the
+  floor-division remainder so deposit plus balance equals the total exactly.
+- **Refund attribution rides `provider_ref`** (32 slice E): the pinned `payments`
+  block has no parent-payment column, so a refund row stores
+  `refund:<payment id>:<nonce>` and the service sums by that prefix to cap
+  partial refunds per payment and per order. Do not add a column to the pinned
+  DDL for this without revisiting the slice contract.
+- **A new console route is still a reserved slug** (32 slice E): route groups do
+  not segment URLs, so `(console)/money` is top-level `/money` and fails
+  `reserved-slugs.test.ts` until `money` joins `RESERVED_SLUGS` in
+  `backend/app/features/tenants/slug.py` and the mirrored test set. This is the
+  same two-file change the memory entry for `/work` records.
+- **The Money screen's grouping is a browser-free helper** (32 slice E):
+  `frontend/src/lib/payments.ts` owns the three groups and kind labels because
+  the repo has no DOM test environment; the page only renders its output. A
+  new test file counts toward the frontend total (460 passed at this slice).
+- **Ledger writes lock order then payment** (32 slice E review):
+  `mark_payment_paid` and `refund` read the row's order id unlocked, lock the
+  order first, then lock the payment; `settle_order` locks the order's payment
+  rows in ascending id order. This serializes projection recomputes per order
+  and removes the payment-to-order deadlock path.
+- **Gotcha: the schema audit pins a policy name, not just a shape** (32 slice E
+  review): `tests/test_schema_audit.py` requires a policy literally named
+  `tenant_isolation` on every tenant_id table. The payments `for all` policy was
+  split into per-command policies with the select one keeping that name;
+  renaming it fails the audit.

@@ -758,6 +758,54 @@ Deleting or releasing a hold makes its slot visible again on the next read,
 which is why the calendar can be a pure projection over
 `orders.coalesce(starts_at, promise_at)`.
 
+### Ticket 32, slice E: the payments ledger (migration 0042)
+
+```sql
+create table payments (
+  id            uuid primary key default gen_random_uuid(),
+  tenant_id     uuid not null references tenants(id) on delete cascade,
+  order_id      uuid not null,
+  quote_id      uuid,
+  kind          text not null check (kind in ('deposit','balance','full','refund')),
+  amount_cents  integer not null check (amount_cents >= 0),
+  currency      text not null default 'AUD',
+  state         text not null default 'due'
+    check (state in ('due','processing','paid','failed','refunded')),
+  provider      text not null default 'ledger'
+    check (provider in ('ledger','stripe')),
+  provider_ref  text,
+  paid_at       timestamptz,
+  created_at    timestamptz not null default now(),
+  updated_at    timestamptz not null default now(),
+  unique (tenant_id, provider, provider_ref),
+  foreign key (tenant_id, order_id) references orders (tenant_id, id) on delete cascade,
+  foreign key (tenant_id, quote_id) references quotes (tenant_id, id) on delete set null
+);
+```
+
+Shape A: the customer role reads the ledger for the public pay page, the owner
+writes it, staff has no money surface, and the platform admin reads. No card
+data is stored. `provider_ref` is null on ordinary ledger rows; a refund row
+carries `refund:<payment id>:<nonce>` as the attribution link, because the
+pinned table has no parent-payment column.
+
+**The ledger opens at confirmation.** When an order first reaches `confirmed`
+(auto-accept on create or owner accept), `create_for_order` writes the opening
+rows in the same transaction: `deposit_bps` from
+`tenant_config.config.ordering.defaults` selects one `deposit`, a `deposit` and
+a `balance`, or a `full` row. Integer cents only; the balance carries the
+floor-division remainder, so deposit plus balance equals the total exactly.
+`create_for_order` is idempotent - any existing payment row means the ledger is
+already open.
+
+**The projection.** `orders.payment_state` is cached and recomputed after every
+ledger write: total refunds at or above the order total is `refunded`, any
+refund is `partially_refunded`, every non-refund row paid is `paid`, a paid
+deposit with a balance still due is `deposit_paid`, a deposit due with nothing
+paid is `deposit_due`, and everything else is `unpaid`. Mark-paid is
+idempotent, and the owner's order-level mark-paid settles every open row in one
+transaction (or invents one `full` paid row when a legacy order has none).
+
 ## 7. Eval and cost
 
 ```sql
@@ -848,6 +896,7 @@ applied in order by a plain runner (no heavy framework):
 0039_selling_modes.sql   orders state/lines, leads, offering ordering axes, quotes lifecycle (ticket 32 slice B)
 0040_capacity_kernel.sql  capacity pools, offering requirements, holds, stock adjustments (ticket 32 slice C)
 0041_availability.sql   weekly availability rules and absolute exceptions (ticket 32 slice D)
+0042_payments.sql       cash, bank, and terminal ledger with deposits and refunds (ticket 32 slice E)
 ```
 
 Shipped Agencx migration: `0025_schema_cleanup.sql` (`M-2`,
