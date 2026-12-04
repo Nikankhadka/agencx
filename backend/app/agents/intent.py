@@ -29,9 +29,30 @@ _ROUTE_INTENT: dict[str, Intent] = {
 }
 
 _OFFER_TOOLS: frozenset[str] = frozenset(
-    ("get_quote_inputs", "calculate_quote", "show_catalog", "recommend_items")
+    (
+        "get_quote_inputs",
+        "calculate_quote",
+        "show_catalog",
+        "recommend_items",
+        # 32 slice F: writes and financial actions read as an offer.
+        "start_order",
+        "update_order",
+        "create_lead",
+        "confirm_order",
+        "create_payment_link",
+        "cancel_order",
+        "reschedule_order",
+    )
 )
-_INFORMATION_TOOLS: frozenset[str] = frozenset(("search_knowledge", "lookup_order_or_ticket"))
+_INFORMATION_TOOLS: frozenset[str] = frozenset(
+    (
+        "search_knowledge",
+        "lookup_order_or_ticket",
+        # 32 slice F: reads describe what the customer is asking about.
+        "check_availability",
+        "get_order_status",
+    )
+)
 
 # Suggested canonical values for create_escalation.reason. The field stays free
 # text in the schema - these are guidance for the model, not an enum.

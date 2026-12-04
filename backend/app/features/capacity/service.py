@@ -275,11 +275,17 @@ async def reserve(
     tenant_id: UUID | str,
     order_id: UUID | str,
     now: datetime | None = None,
+    *,
+    only_interval: bool = False,
 ) -> list[Hold]:
     """Reserve capacity for every line of an order. Idempotent on the hold key.
 
     The caller supplies the transaction: a rejection leaves the order to roll
     back with it, so no capacity and no order can survive alone.
+
+    ``only_interval`` reserves just the slot/resource/throughput requirements.
+    The reschedule path uses it so moving a booking never touches the stock
+    holds that confirmation already committed.
     """
     moment = now or datetime.now(UTC)
     await expire_holds(conn, tenant_id, moment)
@@ -319,12 +325,14 @@ async def reserve(
             continue
         stock_mode = str(line["stock_mode"] or "none")
         offering_requirements = await requirements(conn, tenant_id, offering_id)
+        if only_interval:
+            offering_requirements = [r for r in offering_requirements if r.kind != "stock"]
         stock_requirements = [r for r in offering_requirements if r.kind == "stock"]
         interval_requirements = [r for r in offering_requirements if r.kind != "stock"]
 
-        if stock_mode == "flag" and bool(line["sold_out"]):
+        if not only_interval and stock_mode == "flag" and bool(line["sold_out"]):
             raise CapacityUnavailable("sold_out")
-        if stock_mode == "counted":
+        if not only_interval and stock_mode == "counted":
             if not stock_requirements:
                 raise CapacityUnavailable("no_pool")
             for requirement in stock_requirements:
@@ -485,6 +493,66 @@ def _add_requirement_holds(
         )
 
 
+async def reschedule_intervals(
+    conn: db.AppConnection,
+    tenant_id: UUID | str,
+    order_id: UUID | str,
+    starts_at: datetime,
+    ends_at: datetime,
+    now: datetime | None = None,
+) -> list[Hold]:
+    """Move an order's interval holds to a new window, leaving stock untouched.
+
+    The caller owns the transaction: a failed reservation here rolls the
+    release and the window update back with it, restoring the old slot. Only
+    ``slot``, ``resource``, and ``throughput`` holds move - a confirmed order's
+    stock holds stay exactly where confirmation put them.
+    """
+    state = await conn.fetchval(
+        "select state from orders where tenant_id = $1 and id = $2 for update",
+        tenant_id,
+        order_id,
+    )
+    if state is None:
+        raise CapacityUnavailable("order_not_found")
+
+    await conn.execute(
+        """
+        with target as (
+          select h.id
+            from capacity_holds h
+            join capacity_pools p
+              on p.tenant_id = h.tenant_id and p.id = h.pool_id
+           where h.tenant_id = $1 and h.order_id = $2
+             and p.kind <> 'stock'
+             and h.state in ('held', 'committed')
+           for update of h
+        )
+        update capacity_holds h set state = 'released'
+          from target where h.id = target.id
+        """,
+        tenant_id,
+        order_id,
+    )
+    await conn.execute(
+        "update orders set starts_at = $3, ends_at = $4, time_mode = 'slot' "
+        "where tenant_id = $1 and id = $2",
+        tenant_id,
+        order_id,
+        starts_at,
+        ends_at,
+    )
+
+    holds = await reserve(conn, tenant_id, order_id, now=now, only_interval=True)
+    if str(state) == "confirmed":
+        # The order is already confirmed, so the new interval hold must not
+        # expire like a draft's hold. commit() only touches held rows, and its
+        # stock adjustment branch cannot fire here (the stock holds are already
+        # committed).
+        await commit(conn, tenant_id, order_id)
+    return holds
+
+
 def _hold(row: asyncpg.Record) -> Hold:
     return Hold(
         id=row["id"],
@@ -497,6 +565,57 @@ def _hold(row: asyncpg.Record) -> Hold:
         expires_at=row["expires_at"],
         idempotency_key=str(row["idempotency_key"]),
     )
+
+
+async def confirm(
+    conn: db.AppConnection,
+    tenant_id: UUID | str,
+    order_id: UUID | str,
+    now: datetime | None = None,
+) -> int:
+    """Re-check capacity, revive expired holds, and commit the order.
+
+    Confirmation is the second time capacity is checked: the draft may have sat
+    in the chat past its hold TTL, and the pool may have been taken by someone
+    else in the meantime. ``reserve`` re-validates every pool under the existing
+    locks and inserts any hold the order is missing; its own expired rows are
+    excluded from the check and the insert leaves them alone (they conflict on
+    the hold key), so they are revived explicitly afterwards. Reviving and
+    extending happen after the check, in the same transaction, so a pool that
+    is genuinely full rejects the confirmation instead of reviving a stale hold.
+    """
+    moment = now or datetime.now(UTC)
+    await reserve(conn, tenant_id, order_id, now=moment)
+
+    acceptance = await conn.fetchval(
+        "select acceptance_mode from orders where tenant_id = $1 and id = $2",
+        tenant_id,
+        order_id,
+    )
+    if acceptance is None:
+        raise CapacityUnavailable("order_not_found")
+    defaults = await ordering_defaults(conn, tenant_id)
+    expires_at = moment + _hold_ttl(acceptance_mode=str(acceptance), ordering_defaults=defaults)
+
+    await conn.execute(
+        """
+        update capacity_holds set state = 'held', expires_at = $3
+         where tenant_id = $1 and order_id = $2 and state = 'expired'
+        """,
+        tenant_id,
+        order_id,
+        expires_at,
+    )
+    await conn.execute(
+        """
+        update capacity_holds set expires_at = $3
+         where tenant_id = $1 and order_id = $2 and state = 'held'
+        """,
+        tenant_id,
+        order_id,
+        expires_at,
+    )
+    return await commit(conn, tenant_id, order_id)
 
 
 async def commit(conn: db.AppConnection, tenant_id: UUID | str, order_id: UUID | str) -> int:

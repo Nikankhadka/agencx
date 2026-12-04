@@ -98,6 +98,11 @@ class AgentState(TypedDict):
     # nothing routes or gates on these values.
     intent: NotRequired[str]
     action: NotRequired[str]
+    # 32 slice F: server amounts an order tool returned this turn (total,
+    # ledger rows, line totals). The model is told to quote them, so price_gate
+    # adds them to the allowed set alongside the engine quote. NotRequired so
+    # every other route's state stays valid.
+    order_amounts_cents: NotRequired[list[int]]
     # Escalation-scoped contact capture: whether the conversation already holds
     # the customer's preferred name (conversations.customer_ref) and email
     # (conversations.customer_email). Read at turn start by the agent node;

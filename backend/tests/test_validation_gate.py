@@ -105,6 +105,15 @@ def test_db_provenance_figures_pass_without_engine_quote() -> None:
     assert validate("The protector is $19.00.", None, provenance=[1500]) != []
 
 
+def test_ledger_amounts_from_an_order_tool_pass() -> None:
+    """32 slice F: a payment link or status reply quotes a ledger figure, not
+    an engine quote. Without the extra server amounts the gate redrafts an
+    honest answer."""
+    assert validate("You can pay the $7.50 here.", None) != []
+    assert validate("You can pay the $7.50 here.", None, extra_cents=[750]) == []
+    assert validate("You can pay the $9.50 here.", None, extra_cents=[750]) != []
+
+
 def test_customer_budget_restated_is_a_violation() -> None:
     assert validate("That's over your $125 budget.", _ENGINE_QUOTE) != []
 

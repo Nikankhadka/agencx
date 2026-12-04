@@ -224,14 +224,18 @@ def allowed_cents(
     engine_quote: dict[str, Any] | None,
     provenance: Iterable[int],
     material: Iterable[str] = (),
+    extra_cents: Iterable[int] = (),
 ) -> set[int]:
     """Every amount a draft is allowed to state, in integer cents.
 
     ``material`` is the owner's own text - retrieved chunks, the profile the
     interview captured - run through the same tokenizer as the draft, which is
     what makes "$12" / "12 dollars" / "12.00" one another's equals for free.
+    ``extra_cents`` carries server amounts that are not an engine quote: the
+    ledger figures and line totals an order tool returned, which the model is
+    told to quote.
     """
-    allowed = set(provenance)
+    allowed = set(provenance) | set(extra_cents)
     for text in material:
         allowed |= {figure.cents for figure in extract_monetary_figures(text)}
     if engine_quote is not None:
@@ -249,10 +253,11 @@ def validate(
     engine_quote: dict[str, Any] | None,
     provenance: Iterable[int] = (),
     material: Iterable[str] = (),
+    extra_cents: Iterable[int] = (),
 ) -> list[str]:
     """Empty list = ok. Each violation names the offending figure so the
     producing node can be re-prompted with it."""
-    allowed = allowed_cents(engine_quote, provenance, material)
+    allowed = allowed_cents(engine_quote, provenance, material, extra_cents)
     violations: list[str] = []
     for figure in extract_monetary_figures(draft_response):
         if is_hedged(draft_response, figure):

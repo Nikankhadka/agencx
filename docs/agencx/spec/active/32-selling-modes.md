@@ -1422,10 +1422,158 @@ Residuals, recorded rather than fixed here:
   slice's screen contract names only Mark paid.
 - No screenshots at 360 or 1024 yet; the visual pass lands with slices G and H.
 
+### Slice F (built, reviewed, fixes applied, awaiting acceptance)
+
+Built on `feat/32-slice-f-agent-tools` off `development` at `5e2a4ac`, then
+amended after the first review. One squashed commit; not merged. This branch is
+the one tester, so DB tests ran serially.
+
+Review fixes in the amended commit:
+
+- The confirmation consent check does not match substrings. It normalises the
+  message and accepts only one that *starts with* a whole affirmative phrase;
+  a message carrying a question mark, or any negation, `n't` contraction,
+  interrogative starter, or caution word as a whole token, is refused even when
+  it contains an affirm word. "I cannot confirm", "I couldn't confirm", "unable
+  to confirm", "can you confirm", "shouldn't confirm", "don't confirm", "not
+  okay", "not sure", "no", and "wait" all refuse; "Yes please", "Go ahead",
+  "That's right", and "Please confirm" accept.
+- Slot tokens now bind the conversation and the offering, not just the tenant.
+  `start_order` requires every line to be the token's offering and refuses a
+  stock-only offering; a slot sooner than the tenant lead time is `slot_expired`
+  with fresh alternatives. `reschedule_order` applies the same binding to the
+  order's lines and the same window.
+- `SLOT_TOKEN_SECRET` is now fail-closed at startup outside local/CI/test; an
+  empty or placeholder value aborts like the JWT secret. `PUBLIC_BASE_URL`
+  warns without blocking boot.
+- Confirmation re-checks capacity (`capacity.confirm`): it re-runs `reserve`
+  under the pool locks, revives the order's expired holds, extends every held
+  hold's expiry, then commits. A raw draft with no holds gets its rows; a pool
+  that was taken while the draft sat idle rejects and the order stays draft.
+- The price gate's allowed set now includes the server amounts an order tool
+  returned (`total_cents`, `amount_cents`, `due_cents`, `paid_cents`, and line
+  prices), so a payment-link amount in prose is not redrafted.
+- `run_order_tool` checks the ordering config itself and returns
+  `ordering_disabled`, so tool absence in the prompt is not the only gate.
+- New tests: cross-tenant `start_order`/`get_order_status`, cancel `too_late`,
+  reschedule with a tampered or expired token, `update_order` rollback on a
+  failed reserve, a token minted for one offering used on another, the
+  stock-only rejection, the lead-time rejection, the capacity re-check, and the
+  payment-link price-gate case.
+
+- Targeted: `docker compose run --rm backend pytest tests/test_order_tools.py
+  -q` -> 49 passed at the amended tip (43 at the first tip, plus the six added
+  consent cases). The wider targeted set was 111 passed at the first tip.
+- `make lint`, `make format-check`, `make typecheck`: green.
+- Full `make test`: 1813 backend passed, 460 frontend passed (46 files).
+- `make build`: Next.js production build compiled successfully.
+- `npm run gen:types -- --check`: `frontend/src/lib/api-types.ts` is up to date
+  (no route or schema change).
+- No migration was added.
+
+What landed, in product terms:
+
+1. Nine customer tools exist behind one dispatcher: `check_availability`,
+   `start_order`, `update_order`, `create_lead`, `confirm_order`,
+   `get_order_status`, `create_payment_link`, `cancel_order`, and
+   `reschedule_order`. Their arg models reject every money, state, and
+   timestamp field, so `slot_token` is the only time handle.
+2. `check_availability` reads availability and returns server times plus one
+   signed token per candidate, bound to the tenant, this conversation, and the
+   offering. It writes no holds.
+3. `start_order` resolves the offerings and the token, creates the order with
+   the conversation, the customer's name, the tenant acceptance mode, and the
+   slot window, and returns the engine total, reference, state, and times. A
+   sold-out stock item returns `sold_out` with up to three alternatives from
+   the same category; a taken slot returns `slot_taken` with fresh candidates.
+4. `update_order` replaces a draft's lines, reprices from the engine in the
+   same transaction, releases the old holds, and reserves the new ones. The
+   reference never changes.
+5. `confirm_order` requires `customer_confirmed` plus a conservative
+   affirmative check on the customer's own last message; otherwise it returns
+   `confirmation_required` and changes nothing. `orders.confirm` moves `draft`
+   or `quoted` to `confirmed`, and capacity is re-checked and committed in the
+   same transaction, so a hold that expired while the customer decided either
+   revives against live capacity or rejects with `sold_out`/`slot_taken` and
+   leaves the order draft. The ledger opens with confirmation.
+6. `get_order_status` allows the conversation that placed the order, or a
+   supplied email that matches the linked conversation's normalized email. It
+   returns state, payment state, times, lines, total, payments, and a ledger
+   summary; anything else is `not_found`.
+7. `create_payment_link` returns an absolute URL to the slice E pay page and
+   the earliest due or processing ledger row's amount, currency, kind, and
+   state. Nothing due returns `nothing_due` with the payment state.
+8. `cancel_order` allows `draft`, `pending_owner`, `quoted`, or `confirmed`
+   outside the offering's lead window, calls `apply_action("cancel")`, and
+   lets the capacity release do its work. `in_progress` and later are refused;
+   inside the window is `too_late`. There is no automatic refund.
+9. `reschedule_order` verifies a new token against the tenant, the
+   conversation, and the order's own offering (every line must match), requires
+   the new time to be future and at least the tenant lead time ahead, allows
+   `draft` or `confirmed` outside the current booking's lead window, and moves
+   only interval holds through `capacity.reschedule_intervals`, leaving stock
+   holds untouched. A failed new slot rolls the release and the window update
+   back to the old slot.
+10. `create_lead` writes one chat-sourced quote lead with the conversation
+    contact and the optional offering, preferred window, and notes, and only
+    when the tenant's mode or capability is quote-based.
+11. Gating is conversation state, not model choice: reads with ordering on,
+    `start_order`/`create_lead` after name plus email, and the five order
+    actions while this conversation has an open order. No ordering config
+    means none of the nine. The prompt adds the ordering rules beside the
+    existing tool guidance, and `run_order_tool` re-checks the ordering config
+    so a direct call is refused with `ordering_disabled`.
+
+Delivery notes:
+
+- The arg models live in `features/orders/tools.py`, not `agents/contract.py`:
+  the spec's file list is approximate, and `contract.py` stays the prompt
+  contract without tool schemas. `agent_node` keeps the ToolSpec registry, one
+  dispatch branch for all nine names, and the tool-call writer.
+- An order-tool turn's terminal prose is now the draft. Without that the draft
+  node would write from the conversation alone, never seeing the tool result,
+  so the customer could not hear the server total. The order's engine total is
+  fed to the price gate as its quote, the alternative prices a sold-out result
+  returned are added as provenance, and every server amount an order tool
+  returned (total, payment, ledger, and line amounts) is added to the gate's
+  allowed set, so a model-authored figure still cannot pass but a relayed
+  payment-link amount is not redrafted.
+- `orders.update_draft`, `orders.confirm`, `orders.reschedule`, and
+  `capacity.reschedule_intervals` were added; `capacity.reserve` takes
+  `only_interval` so a reschedule never re-reserves stock. `create_order`
+  shares the line-insert helper with `update_draft`.
+- Trusted writes run as `tenant_admin` after the handler's gate; reads use the
+  customer role. The public contract, database schema, and UI did not change.
+- `start_order` on an auto-acceptance tenant creates a confirmed order (slice
+  B's behaviour), so `confirm_order` is the quote path and the explicit draft
+  path, not a second confirmation of an auto order.
+
+Residuals, recorded rather than fixed here:
+
+- No magic link. `get_order_status` needs the reference plus matching contact.
+- There is no refund on cancel; refund policy is a founder decision.
+- The payment link is the slice E payment UUID page, not a provider-hosted
+  link. Card and hosted checkout remain out of scope.
+- A slot token is bound to one offering. A multi-offering order cannot share
+  one token, so it orders separately this slice; a future token could carry a
+  set of offerings.
+- Reschedule moves interval holds only. A product order's stock hold stays
+  where confirmation put it, which is correct for a pickup-time change and is
+  the recorded ceiling.
+- Identity is name plus email today. Conversations have no phone column, so a
+  phone-only customer cannot order until that lands (the spec's "name plus one
+  contact" is narrower in practice).
+- `update_order` is only reachable for a draft. The chat's `start_order` path
+  lands confirmed or pending owner; drafts currently come from outside chat,
+  and the quote flow will exercise the draft path.
+- No E2E coverage until slice H; the agent-level test script drives
+  `check_availability`/`start_order` through the real graph, but the acceptance
+  matrix waits for H.
+
 ## ADRs
 
-D51 and D52 are recorded in `docs/agencx/design/decisions.md` by their
-documentation commits. D53 is still to add in its slice.
+D51, D52, D53, and D54 are recorded in
+`docs/agencx/design/decisions.md`.
 
 - **D51: Selling modes are capability presets, not verticals.** The mode is a
   default bundle of six independent axes; the UI branches on capabilities and
@@ -1437,6 +1585,11 @@ documentation commits. D53 is still to add in its slice.
 - **D53: The calendar is a projection** (slice D). Any commitment with a time
   appears on the calendar; slots are derived from availability and never
   persisted.
+- **D54: Slot tokens and the tool write boundary** (slice F). The model can
+  echo an HMAC-signed slot token but cannot name a committed time, amount, or
+  state; the token is bound to the tenant, conversation, and offering; the
+  handler is the gate (including the ordering-config check) and the service
+  owns the transaction. Confirmation re-checks capacity before committing.
 
 ## Risks
 

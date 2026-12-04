@@ -703,3 +703,132 @@
   `tenant_isolation` on every tenant_id table. The payments `for all` policy was
   split into per-command policies with the select one keeping that name;
   renaming it fails the audit.
+
+## Ticket 32 slice F landing - customer order tools built (2026-12-04)
+
+### Decisions
+
+- **Decision: order tool args live with the handlers, not in `agents/contract.py`.**
+  The nine Pydantic models sit in `features/orders/tools.py`; `agent_node` keeps
+  the ToolSpec registry, one dispatch branch for all names, and the writer.
+  `contract.py` stays the prompt contract. The spec's slice F file list is
+  approximate on this point and the ticket record says so.
+- **Decision: a slot token is HMAC-SHA256 over base64url JSON, no DB row.**
+  Payload is `{tenant_id, conversation_id, offering_id, starts_at, ends_at,
+  exp}`, TTL from the tenant's `hold_ttl_minutes`, secret from
+  `SLOT_TOKEN_SECRET`. Verification checks signature, tenant, conversation, and
+  expiry; `start_order`/`reschedule_order` additionally require every line to
+  match the token's offering. Any mismatch returns `slot_expired` (fresh
+  alternatives) except an offering/stock-only mismatch, which returns
+  `slot_not_applicable`.
+- **Decision: order-tool terminal prose can be the draft.** Without this the
+  draft node writes from the conversation alone and never sees the tool result,
+  so the customer cannot hear the server total. The order's engine total is
+  passed to the price gate as its `engine_quote`, so a model-authored figure
+  still fails; sold-out alternative prices are added to `selections` as
+  DB-sourced provenance.
+
+### Gotchas
+
+- **Gotcha: `price_gate`/`inspection` read `engine_quote["line_items"]` with
+  `label` and `quantity`.** A synthetic order quote that carries only amounts
+  raises `KeyError: 'label'` in `inspection._provenance_text`; include both keys
+  when reusing that shape.
+- **Gotcha: a "competing order" seeded by raw SQL holds nothing.** `capacity.reserve`
+  reads `order_lines`, so a test that inserts only an `orders` row fills no pool
+  and the race never happens. Create the competitor through
+  `orders.create_order` (or insert its line) before asserting `slot_taken`.
+- **Gotcha: `capacity.hold` rows whose order line is deleted are deleted by
+  cascade.** `update_draft` releases first, then deletes and re-inserts lines;
+  do not rely on released draft holds surviving as history.
+- **Gotcha: rescheduling changes the interval hold's idempotency key** because
+  the key includes `starts_at`; the old row stays as `released` and the new one
+  is a separate row. Tests should filter `state != 'released'` when asserting
+  the active hold set.
+
+### Conventions
+
+- **Convention: a tool that writes reports a stable code, not an exception.**
+  Handlers return `{"ok": False, "error": "<code>"}` for domain refusals
+  (`confirmation_required`, `not_found`, `sold_out`, `slot_taken`,
+  `slot_expired`, `too_late`, ...) and let only unexpected exceptions reach the
+  dispatcher's generic error path.
+- **Convention: env additions go to `.env.example` with the production caveat.**
+  `PUBLIC_BASE_URL` and `SLOT_TOKEN_SECRET` document their dev defaults and the
+  "production must set the secret" note beside them.
+
+## Ticket 32 slice F review round - consent, token binding, capacity re-check (2026-12-04)
+
+### Decisions
+
+- **Decision: consent is a rejection list, not a substring match.** `_is_affirmative`
+  normalises the message (casefold, apostrophes removed, punctuation to spaces)
+  and rejects the whole message if any negation/caution word appears or a `?` is
+  present; only then does it look for a whole-word affirmative phrase. "don't
+  confirm" and "not okay" both contain "confirm"/"ok" and were the false
+  positives. Superseded by the round-2 start-gate rule below: an anywhere
+  affirmative still let "I cannot confirm" and "can you confirm" through.
+- **Decision: confirmation re-runs capacity (`capacity.confirm`).** `reserve`
+  validates every pool under the existing locks and inserts missing holds; the
+  order's own expired rows are excluded from the check and the insert conflicts
+  on their key, so they are revived and extended to the new TTL only after the
+  check passes. A taken pool raises `sold_out`/`slot_taken` and the order stays
+  draft. `orders._move(... confirmed)` calls this instead of `commit`, so both
+  auto-confirm and owner-accept re-check.
+- **Decision: order-tool amounts join the price gate's allowed set.** The model
+  is told to relay `create_payment_link`/`get_order_status` figures, so
+  `agent_node` collects `total_cents`, `amount_cents`, ledger `paid_cents`/
+  `due_cents`, and line prices into `state["order_amounts_cents"]`, and both
+  `price_gate` and `inspection.check_price_provenance` pass it to
+  `validate(..., extra_cents=...)`.
+
+### Gotchas
+
+- **Gotcha: updating `allowed_cents`'s signature breaks a monkeypatch test.**
+  `tests/test_money_guardrail.py` wraps `allowed_cents` with a lambda; a new
+  positional/keyword arg must be added there or the teeth test TypeErrors.
+- **Gotcha: `validate` now has five positional params.** Any eval or test double
+  that binds `allowed_cents`/`validate` anonymously needs the `extra_cents`
+  parameter.
+- **Gotcha: a stock-only token has a valid signature but no slot to honour.**
+  `check_availability` never mints one, but a directly signed token can arrive;
+  `_has_interval_requirement` is the handler check that returns
+  `slot_not_applicable`.
+- **Gotcha: `make test` prints backend last, so the frontend summary scrolls
+  past.** Run `make test-frontend` separately when you need the 460-test count.
+
+### Conventions
+
+- **Convention: production secrets fail closed, feature origins warn.**
+  `check_startup_config` aborts on an empty/placeholder `SLOT_TOKEN_SECRET` like
+  the JWT secret, but an empty/localhost `PUBLIC_BASE_URL` only logs a warning,
+  because a broken link is not an insecure boot.
+- **Convention: the handler re-checks what the prompt gates.** Tool absence from
+  `_tools_for` is a convenience; `run_order_tool` returns `ordering_disabled`
+  when the tenant has no ordering config.
+
+## Ticket 32 slice F review round 2 - consent must start with the yes (2026-12-04)
+
+### Decisions
+
+- **Decision: `_is_affirmative` is a start-gate, not an anywhere lookup.** The
+  message is normalised once into tokens plus a string; a question mark, or any
+  whole token in the negation/interrogative/caution set, refuses it; then it is
+  accepted only when the string *equals* an affirmative phrase or starts with
+  the phrase plus a space. "I cannot confirm", "I couldn't confirm", "unable to
+  confirm", "can you confirm" (no `?`), "shouldn't confirm", "not okay", "no",
+  and "wait" all refuse; "Yes please", "Go ahead", "That's right", "Please
+  confirm" accept. Cost of the conservative rule: "I confirm" and "yes, go
+  ahead" style messages whose leading token is not in the list are refused too,
+  which is the safe side for a consent gate.
+- **Decision: the interrogative starters live in `_NEGATION`.** A question is
+  refused by its first word even without a mark, so the `?` check is a second
+  net rather than the only one.
+
+### Gotchas
+
+- **Gotcha: the spec's slice F consent bullet is the second place the rule is
+  written.** Changing `_is_affirmative` means re-checking
+  `docs/agencx/spec/active/32-selling-modes.md` "Review fixes" wording and its
+  evidence counts; the parametrized consent cases moved the file from 43 to 49
+  collected and the full backend from 1807 to 1813.

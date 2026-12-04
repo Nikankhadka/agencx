@@ -17,6 +17,8 @@ def _settings(**overrides: object) -> Settings:
         "environment": "production",
         "supabase_jwt_secret": "a-real-secret",
         "wren_app_db_password": "a-real-password",
+        "slot_token_secret": "a-real-slot-secret",
+        "public_base_url": "https://agencx.app",
         # Stated rather than inherited: every LLM_* field is left to its default
         # (or, on a developer machine, to backend/.env) otherwise, and a guard
         # that only holds where a real key happens to be present is no guard.
@@ -59,6 +61,31 @@ def test_production_rejects_empty_jwt_secret() -> None:
 def test_production_rejects_placeholder_db_password() -> None:
     with pytest.raises(ConfigError, match="WREN_APP_DB_PASSWORD"):
         check_startup_config(_settings(wren_app_db_password="change-me"))
+
+
+def test_production_rejects_empty_slot_token_secret() -> None:
+    with pytest.raises(ConfigError, match="SLOT_TOKEN_SECRET"):
+        check_startup_config(_settings(slot_token_secret=""))
+
+
+def test_production_rejects_the_slot_token_placeholder() -> None:
+    with pytest.raises(ConfigError, match="SLOT_TOKEN_SECRET"):
+        check_startup_config(_settings(slot_token_secret="dev-slot-token-secret-change-me"))
+
+
+def test_the_public_base_url_only_warns(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level("WARNING", logger="app.shared.startup")
+
+    check_startup_config(_settings(public_base_url="http://localhost:3000"))
+    assert any("PUBLIC_BASE_URL" in record.message for record in caplog.records)
+
+    caplog.clear()
+    check_startup_config(_settings(public_base_url=""))
+    assert any("PUBLIC_BASE_URL" in record.message for record in caplog.records)
+
+    caplog.clear()
+    check_startup_config(_settings())
+    assert not any("PUBLIC_BASE_URL" in record.message for record in caplog.records)
 
 
 def test_production_rejects_an_unconfigured_primary_llm_leg() -> None:

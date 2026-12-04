@@ -9,13 +9,20 @@ loudly instead of lying dormant until the first authed request.
 
 from __future__ import annotations
 
+import logging
+
 from app.shared.config import Settings
+
+logger = logging.getLogger(__name__)
 
 # Environments where placeholder secrets are expected and fine.
 _DEV_ENVIRONMENTS = frozenset({"local", "ci", "test"})
 
 # The placeholder the migration runner and Terraform both use; never valid live.
 _PLACEHOLDER_DB_PASSWORD = "change-me"
+
+# The development default for the slot-token HMAC key; never valid live.
+_PLACEHOLDER_SLOT_SECRET = "dev-slot-token-secret-change-me"
 
 
 class ConfigError(RuntimeError):
@@ -54,11 +61,27 @@ def check_startup_config(settings: Settings) -> None:
     db_password = settings.wren_app_db_password
     if not db_password or db_password == _PLACEHOLDER_DB_PASSWORD:
         missing.append("WREN_APP_DB_PASSWORD is unset or still the 'change-me' placeholder")
+    slot_secret = settings.slot_token_secret
+    if not slot_secret or slot_secret == _PLACEHOLDER_SLOT_SECRET:
+        # 32 slice F: a known HMAC key lets anyone mint a token for any slot on
+        # any tenant, so a real deployment with it must not boot.
+        missing.append("SLOT_TOKEN_SECRET is empty or still the development placeholder")
 
     if missing:
         raise ConfigError(
             f"refusing to start in environment={settings.environment!r} with "
             f"insecure configuration: {'; '.join(missing)}"
+        )
+
+    # The payment link is absolute, built from PUBLIC_BASE_URL. A localhost or
+    # empty value in a real deployment produces links nobody can open, but that
+    # is a broken feature, not an insecure boot, so it warns rather than aborting.
+    base_url = (settings.public_base_url or "").strip()
+    if not base_url or "localhost" in base_url or "127.0.0.1" in base_url:
+        logger.warning(
+            "PUBLIC_BASE_URL is %r in environment=%r; payment links will not resolve for customers",
+            base_url,
+            settings.environment,
         )
 
 

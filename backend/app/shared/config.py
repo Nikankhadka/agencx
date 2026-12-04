@@ -205,6 +205,13 @@ class Settings(BaseSettings):
     rate_limit_public_read_per_min: int = 120
     rate_limit_default_per_min: int = 600
 
+    # 32 slice F: the public origin the chat's payment link points at, and the
+    # secret that signs the opaque slot tokens check_availability hands the
+    # model. The dev default keeps local runs working; production must set its
+    # own secret (a deploy with this default can have tokens forged).
+    public_base_url: str = "http://localhost:3000"
+    slot_token_secret: str = "dev-slot-token-secret-change-me"
+
     @property
     def app_database_url(self) -> str:
         """The same database, but as the un-privileged ``wren_app`` role the API uses.

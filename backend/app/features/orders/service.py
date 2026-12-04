@@ -18,7 +18,7 @@ import asyncpg
 
 from app.features.capacity import service as capacity_service
 from app.features.payments import service as payments_service
-from app.pricing.engine import Selection, SelectionError, compute_quote
+from app.pricing.engine import EngineQuote, Selection, SelectionError, compute_quote
 from app.shared import db
 
 from . import ref
@@ -280,22 +280,7 @@ async def create_order(
                         acceptance,
                         quote.total_cents,
                     )
-                    for line, item in zip(lines, quote.line_items, strict=True):
-                        await conn.execute(
-                            """
-                            insert into order_lines (
-                              tenant_id, order_id, offering_id, name_snapshot,
-                              quantity, unit_price_cents, line_total_cents
-                            ) values ($1, $2, $3, $4, $5, $6, $7)
-                            """,
-                            tenant_id,
-                            order_id,
-                            UUID(str(line.offering_id)),
-                            item.label,
-                            item.quantity,
-                            item.unit_amount_cents,
-                            item.line_total_cents,
-                        )
+                    await _insert_lines(conn, tenant_id, order_id, lines, quote)
                     # Reserve before acceptance moves the order forward: a
                     # capacity rejection rolls the order back with the
                     # savepoint (never retried as a reference collision).
@@ -314,6 +299,177 @@ async def create_order(
                     ) from exc
 
     raise AssertionError("unreachable")
+
+
+def _line_rows(
+    lines: list[OrderLineInput], quote: EngineQuote
+) -> list[tuple[UUID, str, int, int, int]]:
+    """The insert payload for a quote and the lines that produced it."""
+    return [
+        (
+            UUID(str(line.offering_id)),
+            item.label,
+            item.quantity,
+            item.unit_amount_cents,
+            item.line_total_cents,
+        )
+        for line, item in zip(lines, quote.line_items, strict=True)
+    ]
+
+
+async def _insert_lines(
+    conn: db.AppConnection,
+    tenant_id: UUID | str,
+    order_id: UUID | str,
+    lines: list[OrderLineInput],
+    quote: EngineQuote,
+) -> None:
+    for offering_id, label, quantity, unit_price_cents, line_total_cents in _line_rows(
+        lines, quote
+    ):
+        await conn.execute(
+            """
+            insert into order_lines (
+              tenant_id, order_id, offering_id, name_snapshot,
+              quantity, unit_price_cents, line_total_cents
+            ) values ($1, $2, $3, $4, $5, $6, $7)
+            """,
+            tenant_id,
+            order_id,
+            offering_id,
+            label,
+            quantity,
+            unit_price_cents,
+            line_total_cents,
+        )
+
+
+async def update_draft(
+    *,
+    tenant_id: UUID | str,
+    order_id: UUID | str,
+    conversation_id: UUID | str,
+    lines: list[OrderLineInput],
+) -> dict[str, Any]:
+    """Replace a draft's lines, keep its reference, and reprice it server-side.
+
+    One transaction: the old holds are released, the lines and total are
+    replaced, and the new holds are reserved. A rejection on the new lines
+    rolls every step back, so the draft keeps the basket it had.
+    """
+    if not lines:
+        raise OrderValidationError("an order needs at least one line")
+
+    selections = [
+        Selection(kind="item", code_or_id=str(line.offering_id), quantity=line.quantity)
+        for line in lines
+    ]
+
+    async with db.tenant_context(tenant_id, "tenant_admin") as conn:
+        async with conn.transaction():
+            row = await conn.fetchrow(
+                "select state, conversation_id from orders "
+                "where tenant_id = $1 and id = $2 for update",
+                tenant_id,
+                order_id,
+            )
+            if row is None or str(row["conversation_id"]) != str(conversation_id):
+                raise OrderNotFound("order not found")
+            if str(row["state"]) != "draft":
+                raise InvalidOrderTransition(f"cannot update an order in state {row['state']}")
+
+            try:
+                quote = await compute_quote(conn, UUID(str(tenant_id)), selections)
+            except SelectionError as exc:
+                raise OrderValidationError(str(exc)) from exc
+
+            await capacity_service.release(conn, tenant_id, order_id, "revision")
+            await conn.execute(
+                "delete from order_lines where tenant_id = $1 and order_id = $2",
+                tenant_id,
+                order_id,
+            )
+            await _insert_lines(conn, tenant_id, order_id, lines, quote)
+            await conn.execute(
+                "update orders set total_cents = $3 where tenant_id = $1 and id = $2",
+                tenant_id,
+                order_id,
+                quote.total_cents,
+            )
+            await capacity_service.reserve(conn, tenant_id, order_id)
+            result = await _fetch_order(conn, tenant_id, order_id)
+
+    if result is None:
+        raise OrderNotFound("order not found")
+    return result
+
+
+async def confirm(
+    *,
+    tenant_id: UUID | str,
+    order_id: UUID | str,
+    conversation_id: UUID | str,
+) -> dict[str, Any]:
+    """Move a draft or quoted order to confirmed and commit its holds.
+
+    The caller has already checked that the customer said yes; this function
+    owns only the state machine. Any other state is rejected rather than
+    silently accepted, so a second confirmation cannot rewrite history.
+    """
+    async with db.tenant_context(tenant_id, "tenant_admin") as conn:
+        async with conn.transaction():
+            row = await conn.fetchrow(
+                "select state, conversation_id from orders "
+                "where tenant_id = $1 and id = $2 for update",
+                tenant_id,
+                order_id,
+            )
+            if row is None or str(row["conversation_id"]) != str(conversation_id):
+                raise OrderNotFound("order not found")
+            if str(row["state"]) not in {"draft", "quoted"}:
+                raise InvalidOrderTransition(f"cannot confirm an order in state {row['state']}")
+            await _move(conn, tenant_id, order_id, "confirmed")
+            result = await _fetch_order(conn, tenant_id, order_id)
+
+    if result is None:
+        raise OrderNotFound("order not found")
+    return result
+
+
+async def reschedule(
+    *,
+    tenant_id: UUID | str,
+    order_id: UUID | str,
+    conversation_id: UUID | str,
+    starts_at: datetime,
+    ends_at: datetime,
+) -> dict[str, Any]:
+    """Move a draft or confirmed order's interval holds to a new slot.
+
+    The capacity call releases only interval holds and re-reserves them inside
+    this transaction, so a failed new slot restores the old one and a
+    confirmed order's stock holds are never re-reserved.
+    """
+    async with db.tenant_context(tenant_id, "tenant_admin") as conn:
+        async with conn.transaction():
+            row = await conn.fetchrow(
+                "select state, conversation_id from orders "
+                "where tenant_id = $1 and id = $2 for update",
+                tenant_id,
+                order_id,
+            )
+            if row is None or str(row["conversation_id"]) != str(conversation_id):
+                raise OrderNotFound("order not found")
+            if str(row["state"]) not in {"draft", "confirmed"}:
+                raise InvalidOrderTransition(f"cannot reschedule an order in state {row['state']}")
+            await capacity_service.reschedule_intervals(
+                conn, tenant_id, order_id, starts_at, ends_at
+            )
+            result = await _fetch_order(conn, tenant_id, order_id)
+
+    if result is None:
+        raise OrderNotFound("order not found")
+    return result
 
 
 async def apply_action(
@@ -398,7 +554,9 @@ async def _move(
         raise InvalidOrderTransition(f"order changed while moving from {current} to {target}")
 
     if target == "confirmed":
-        await capacity_service.commit(conn, tenant_id, order_id)
+        # Confirmation re-checks capacity: the draft's holds may have expired
+        # and the pool may be gone. A rejection here rolls the state move back.
+        await capacity_service.confirm(conn, tenant_id, order_id)
         # The ledger opens in the same transaction as confirmation: a failure
         # here rolls the state move, the capacity commit, and the payment rows
         # back together.

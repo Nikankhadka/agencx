@@ -395,10 +395,93 @@ async def test_commit_writes_one_sale_and_release_writes_one_return(
     assert returns == 1
 
 
+async def test_confirm_reserves_a_raw_draft_and_commits_it(
+    app_pool: None, superuser_conn: Any
+) -> None:
+    tenant_id = await _tenant(superuser_conn, "cap-confirm-raw")
+    offering_id = await _offering(superuser_conn, tenant_id, stock_mode="counted")
+    pool_id = await _pool(superuser_conn, tenant_id, "stock", 3, offering_id=offering_id)
+    await _requirement(superuser_conn, tenant_id, offering_id, pool_id)
+    order_id = await _draft_order(superuser_conn, tenant_id, offering_id, quantity=2)
+
+    async with db.tenant_context(tenant_id, "tenant_admin") as conn:
+        assert await capacity.confirm(conn, tenant_id, order_id) == 1
+
+    assert await _available(tenant_id, pool_id) == 1
+    states = await superuser_conn.fetch(
+        "select state from capacity_holds where tenant_id = $1 and order_id = $2",
+        tenant_id,
+        order_id,
+    )
+    assert {row["state"] for row in states} == {"committed"}
+    sale = await superuser_conn.fetchrow(
+        "select delta, reason from capacity_adjustments where tenant_id = $1 and order_id = $2",
+        tenant_id,
+        order_id,
+    )
+    assert sale is not None and sale["delta"] == -2 and sale["reason"] == "sale"
+
+
+async def test_confirm_revives_an_expired_hold(app_pool: None, superuser_conn: Any) -> None:
+    tenant_id = await _tenant(superuser_conn, "cap-confirm-revive")
+    offering_id = await _offering(superuser_conn, tenant_id, stock_mode="counted")
+    pool_id = await _pool(superuser_conn, tenant_id, "stock", 3, offering_id=offering_id)
+    await _requirement(superuser_conn, tenant_id, offering_id, pool_id)
+    order_id = await _draft_order(superuser_conn, tenant_id, offering_id)
+    past = datetime.now(UTC) - timedelta(minutes=20)
+    async with db.tenant_context(tenant_id, "tenant_admin") as conn:
+        await capacity.reserve(conn, tenant_id, order_id, now=past)
+        await capacity.expire_holds(conn, tenant_id)
+        assert await capacity.confirm(conn, tenant_id, order_id) == 1
+
+    hold = await superuser_conn.fetchrow(
+        "select state, expires_at from capacity_holds where tenant_id = $1 and order_id = $2",
+        tenant_id,
+        order_id,
+    )
+    assert hold is not None
+    assert hold["state"] == "committed"
+    assert hold["expires_at"] > datetime.now(UTC)
+    assert await _available(tenant_id, pool_id) == 2
+
+
+async def test_confirm_rejects_when_the_capacity_was_taken(
+    app_pool: None, superuser_conn: Any
+) -> None:
+    tenant_id = await _tenant(superuser_conn, "cap-confirm-taken")
+    offering_id = await _offering(superuser_conn, tenant_id, stock_mode="counted")
+    pool_id = await _pool(superuser_conn, tenant_id, "stock", 1, offering_id=offering_id)
+    await _requirement(superuser_conn, tenant_id, offering_id, pool_id)
+    order_id = await _draft_order(superuser_conn, tenant_id, offering_id)
+    past = datetime.now(UTC) - timedelta(minutes=20)
+    async with db.tenant_context(tenant_id, "tenant_admin") as conn:
+        await capacity.reserve(conn, tenant_id, order_id, now=past)
+        await capacity.expire_holds(conn, tenant_id)
+    # Another customer takes the only unit while the first draft sat idle.
+    await orders.create_order(
+        tenant_id=tenant_id,
+        lines=[orders.OrderLineInput(offering_id=offering_id, quantity=1)],
+    )
+
+    async with db.tenant_context(tenant_id, "tenant_admin") as conn:
+        with pytest.raises(capacity.CapacityUnavailable) as raised:
+            await capacity.confirm(conn, tenant_id, order_id)
+    assert raised.value.code == "sold_out"
+
+    assert (
+        await superuser_conn.fetchval("select state from orders where id = $1", order_id) == "draft"
+    )
+    state = await superuser_conn.fetchval(
+        "select state from capacity_holds where tenant_id = $1 and order_id = $2",
+        tenant_id,
+        order_id,
+    )
+    assert state == "expired"
+
+
 async def test_owner_override_can_overbook(app_pool: None, superuser_conn: Any) -> None:
     tenant_id = await _tenant(superuser_conn, "cap-override")
     pool_id = await _pool(superuser_conn, tenant_id, "stock", 0)
-
     async with db.tenant_context(tenant_id, "tenant_admin") as conn:
         row = await capacity.adjust(
             conn, tenant_id, pool_id, -5, "owner_override", note="damaged in transit"

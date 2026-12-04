@@ -72,6 +72,7 @@ async def run(state: AgentState) -> dict[str, Any]:
         state["engine_quote"],
         provenance,
         owner_material(state),
+        state.get("order_amounts_cents") or (),
     )
 
     if not violations:

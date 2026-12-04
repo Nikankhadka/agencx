@@ -141,6 +141,7 @@ def check_price_provenance(state: AgentState) -> CheckVerdict:
         state["engine_quote"],
         provenance,
         owner_material(state),
+        state.get("order_amounts_cents") or (),
     )
     if not violations:
         return CheckVerdict()

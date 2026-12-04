@@ -432,8 +432,10 @@ live in the ticket files, not here.
   `POST /api/availability/exceptions`, migration 0041, and the `/work/calendar`
   projection. Slice E merged as 4c85c70 (2026-12-04) and delivered migration
   0042, the payments ledger with deposits and refunds, payments in order detail,
-  the owner Money screen, and the public pay page. Slices F-H not started. See
-  [32-selling-modes.md](spec/active/32-selling-modes.md).
+  the owner Money screen, and the public pay page. Slice F is built on
+  `feat/32-slice-f-agent-tools` and awaiting review: the nine customer order
+  tools, signed slot tokens, and the trusted-write boundary (D54). Slices G-H
+  not started. See [32-selling-modes.md](spec/active/32-selling-modes.md).
 
 ## Spec status
 
@@ -445,7 +447,7 @@ live in the ticket files, not here.
 | [spec/active/29-source-first-onboarding.md](spec/active/29-source-first-onboarding.md) | `Active - awaiting review` | Source-first onboarding, review sheet, pricing wording, crawl speed (slices A-D, owner-name skip chip removed) |
 | [spec/active/30-chat-catalog-full-list.md](spec/active/30-chat-catalog-full-list.md) | `Active - awaiting review` | Chat catalog boundary at 20 offerings plus the business-page link |
 | [spec/active/31-review-surface-refinement.md](spec/active/31-review-surface-refinement.md) | `Active - awaiting review` | Review surface refinement, slices A-F plus the review fixes and the category panel pass |
-| [spec/active/32-selling-modes.md](spec/active/32-selling-modes.md) | `Active - in progress` | Selling modes, inferred lead capture, one order object, capacity kernel, scheduling and calendar, owner console, payments ledger (slices A-H; A/B/C/D/E merged - A 786ee96, B a2e318e, C 1f6bbbe, D db01790, E 4c85c70; slices F-H not started) |
+| [spec/active/32-selling-modes.md](spec/active/32-selling-modes.md) | `Active - in progress` | Selling modes, inferred lead capture, one order object, capacity kernel, scheduling and calendar, owner console, payments ledger (slices A-H; A/B/C/D/E merged - A 786ee96, B a2e318e, C 1f6bbbe, D db01790, E 4c85c70; slice F built, awaiting review; G-H not started) |
 | [archived tickets](../archive/phase1-complete/README.md) | `Done - merged` | All delivered feature, deployment, and supporting phases, including M-7 and the 23-28 refinement batch |
 
 Phase 1 is not called fully complete until the active refinement items

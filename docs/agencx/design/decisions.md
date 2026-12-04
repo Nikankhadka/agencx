@@ -1756,3 +1756,47 @@ store derived slots; the hold remains the only reservation record. DST choices
 are conservative: a local time in the spring-forward gap is skipped, and the
 repeated fall-back hour is offered once, at `fold=0` (the first occurrence), so
 two runs on the same clock produce the same slots.
+
+## D54: Slot tokens and the tool write boundary
+
+**Decision.** `check_availability` returns each bookable candidate with an
+opaque `slot_token`: HMAC-SHA256 over a base64url JSON payload naming the
+tenant, the conversation, the offering, the slot's start and end, and an expiry
+equal to the tenant's `hold_ttl_minutes` (default 15). `start_order` and
+`reschedule_order` accept only a token, never a timestamp; `verify_slot` checks
+the signature in constant time, the tenant, the conversation, and the clock
+before any write, and each handler additionally requires every line's offering
+to be the token's offering. A token that names a stock-only offering, or a slot
+that is not in the future at least the tenant lead time ahead, is refused. The
+nine customer tools are the only write path from chat, the dispatcher refuses
+any call when the tenant has no ordering config (the same fact the prompt layer
+uses to omit the tools), each handler applies its own gate (identity, open
+order, state, lead window), and the order and capacity services own the
+transaction. The model never writes SQL.
+
+**Why.** A model that can name a time or an amount can commit one; a token it
+can only echo cannot. Signing closes the gap between the slot availability
+offered and the slot the order commits, without persisting derived slots, and
+the TTL makes a stale offer fail into fresh alternatives rather than a silent
+booking. Binding the conversation stops one customer replaying another's offer,
+and binding the offering stops a token for a cheap or stock item being spent on
+a different, constrained one.
+
+**Boundary.** The handlers run server-side as `tenant_admin` because order and
+capacity rows are owner-write under RLS while the customer role reads. The
+handler is the boundary, not the prompt: the model selects offerings and
+quantities, and no model output is trusted as a state, total, committed time,
+or payment amount. The prompt layer omits the tools when ordering is off, but
+`run_order_tool` checks the same config itself and returns `ordering_disabled`,
+so tool absence is a convenience, not the enforcement. Confirmation re-runs the
+reserve check under the pool locks before committing, so a draft whose hold
+expired while the customer was deciding is rejected (or revived) against live
+capacity, not the empty promise of a stale row. Multi-offering orders cannot
+share one slot token in this slice; they order separately.
+
+Production must set `SLOT_TOKEN_SECRET`; outside local/CI/test startup refuses
+an empty value or the development placeholder, the same way it treats the JWT
+secret. `PUBLIC_BASE_URL` only warns, because a wrong payment-link origin breaks
+a feature rather than opening a hole. A phone-only customer cannot order yet:
+conversations carry a name and an email, and the identity gate is name plus
+email until a phone column lands.

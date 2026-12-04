@@ -64,7 +64,9 @@ def test_a_guardrail_that_forgets_owner_material_fails_the_matrix(
     monkeypatch.setattr(
         validation_gate,
         "allowed_cents",
-        lambda engine_quote, provenance, material=(): original(engine_quote, provenance),
+        lambda engine_quote, provenance, material=(), extra_cents=(): original(
+            engine_quote, provenance
+        ),
     )
     _passed, _total, failures = run()
     assert any("verbatim" in failure for failure in failures)

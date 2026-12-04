@@ -45,6 +45,7 @@ from app.agents.intent import ESCALATION_REASONS, as_intent, intent_for_route, i
 from app.agents.spotlight import Spotlight, fixed_spotlight
 from app.agents.state import AgentState, GraphContext
 from app.agents.tools import lookup_order_or_ticket
+from app.features.orders import tools as order_tools
 from app.llm.provider import ChatMessage, ToolSpec
 from app.retrieval.service import retrieve
 from app.services.context_package import ContextPackage, get_package
@@ -101,6 +102,28 @@ _TOOL_GUIDANCE = (
     "order, a quote, or a booking, ask once for their email so the business can "
     "follow up - a name alone is fine for anything else. Never ask for a phone "
     "number or any other personal detail."
+)
+
+# 32 slice F: the ordering rules a prompt can state but a schema cannot enforce.
+# The total and the time always come from a service; the model's job is to
+# quote them, and the slot token is the only way a chosen time reaches a write.
+_ORDERING_GUIDANCE = (
+    "This business takes orders and quote requests through you. When the "
+    "customer asks what is available, when it is available, or what a slot "
+    "looks like, call "
+    "check_availability - it returns server-computed times and an opaque "
+    "slot_token for each slot. Never invent, round, or estimate a time, and "
+    "never pass a raw timestamp anywhere: pass only the slot_token that tool "
+    "returned.\n"
+    "Quote the total and the time a tool returned verbatim; never estimate, "
+    "recalculate, or add one yourself.\n"
+    "Before creating an order or a quote request, ask for the customer's name "
+    "and one contact detail (email), then store them with set_customer_contact.\n"
+    'Before confirming an order, ask "Shall I confirm?" and set '
+    "customer_confirmed=true only when the customer's own last message says yes.\n"
+    "Use get_order_status for an order the customer already placed, "
+    "create_payment_link when a confirmed order still has money due, and "
+    "cancel_order or reschedule_order only when the customer asks."
 )
 
 # The catalog is not in the prompt for a tenant with a large one. The model has
@@ -488,7 +511,12 @@ def _determine_route(called_tools: set[str], *, has_corpus: bool = False) -> str
 _WIRE_ROLES = {"customer": "user", "assistant": "assistant", "human_agent": "assistant"}
 
 
-def _system_prompt(package: ContextPackage, spotlight: Spotlight) -> str:
+def _system_prompt(
+    package: ContextPackage,
+    spotlight: Spotlight,
+    *,
+    ordering: dict[str, Any] | None = None,
+) -> str:
     """The turn's system prompt. The spotlight token is fixed (slice 5), so the
     same package renders the same bytes - the stable prefix a provider prompt
     cache can hit.
@@ -519,6 +547,8 @@ def _system_prompt(package: ContextPackage, spotlight: Spotlight) -> str:
         # reads the missing list as "the business offers nothing".
         parts.append(_LARGE_CATALOG_GUIDANCE)
     parts.append(_TOOL_GUIDANCE)
+    if ordering is not None:
+        parts.append(_ORDERING_GUIDANCE)
     parts.append(_STYLE_GUIDANCE)
     # Unconditional: a figure can appear in any answer, on any path, whether or
     # not the corpus made it into this turn's prompt.
@@ -567,7 +597,13 @@ def _structured_followup_context(messages: list[dict[str, Any]]) -> str:
     return ""
 
 
-def _tools_for(package: ContextPackage) -> list[ToolSpec]:
+def _tools_for(
+    package: ContextPackage,
+    *,
+    ordering: dict[str, Any] | None = None,
+    identity: bool = False,
+    open_order: bool = False,
+) -> list[ToolSpec]:
     """The tool set for this turn.
 
     The two retrieval tools are offered only when the package did not already
@@ -580,6 +616,12 @@ def _tools_for(package: ContextPackage) -> list[ToolSpec]:
     there would add an embedding round trip for a question the package can
     already answer. A catalog too large to paste forces the hybrid path, where
     this tool is how its items are reached.
+
+    The nine order tools are gated by the conversation, not by the model: with
+    no selling mode there are none, reads arrive before identity, draft writes
+    after name plus one contact, and the order actions only while this
+    conversation has an open order. The handlers re-check their own state, so
+    this is the prompt surface, not the security boundary.
     """
     tools = [
         ToolSpec(
@@ -628,6 +670,96 @@ def _tools_for(package: ContextPackage) -> list[ToolSpec]:
             args_schema=_SetCustomerContactArgs,
         ),
     ]
+    if ordering is not None:
+        tools.extend(
+            [
+                ToolSpec(
+                    name="check_availability",
+                    description=(
+                        "Check whether an offering is available and when. Returns "
+                        "server-computed times and an opaque slot_token for each slot. "
+                        "Never pass a time back; pass only the token."
+                    ),
+                    args_schema=order_tools.CheckAvailabilityArgs,
+                ),
+                ToolSpec(
+                    name="get_order_status",
+                    description=(
+                        "Look up an order by its reference for this customer. Requires "
+                        "the reference plus the matching contact."
+                    ),
+                    args_schema=order_tools.GetOrderStatusArgs,
+                ),
+            ]
+        )
+        if identity:
+            tools.extend(
+                [
+                    ToolSpec(
+                        name="start_order",
+                        description=(
+                            "Create an order for the chosen offerings and quantities for "
+                            "this customer. Pass a slot_token only when booking a slot "
+                            "returned by check_availability. Never pass a price or a time."
+                        ),
+                        args_schema=order_tools.StartOrderArgs,
+                    ),
+                    ToolSpec(
+                        name="create_lead",
+                        description=(
+                            "Record a quote request as a lead for the owner. Use only "
+                            "when the business quotes work rather than selling instantly."
+                        ),
+                        args_schema=order_tools.CreateLeadArgs,
+                    ),
+                ]
+            )
+        if open_order:
+            tools.extend(
+                [
+                    ToolSpec(
+                        name="update_order",
+                        description=(
+                            "Change the lines on this conversation's draft order. Returns "
+                            "the repriced total from the server."
+                        ),
+                        args_schema=order_tools.UpdateOrderArgs,
+                    ),
+                    ToolSpec(
+                        name="confirm_order",
+                        description=(
+                            "Confirm this conversation's order after the customer "
+                            "explicitly said yes. Set customer_confirmed=true only on "
+                            "their own yes."
+                        ),
+                        args_schema=order_tools.ConfirmOrderArgs,
+                    ),
+                    ToolSpec(
+                        name="create_payment_link",
+                        description=(
+                            "Return the hosted pay link and the amount due from the "
+                            "ledger for a confirmed order."
+                        ),
+                        args_schema=order_tools.CreatePaymentLinkArgs,
+                    ),
+                    ToolSpec(
+                        name="cancel_order",
+                        description=(
+                            "Cancel this customer's order when they ask and the policy "
+                            "window allows it."
+                        ),
+                        args_schema=order_tools.CancelOrderArgs,
+                    ),
+                    ToolSpec(
+                        name="reschedule_order",
+                        description=(
+                            "Move a draft or confirmed order to a new slot using the "
+                            "slot_token returned by check_availability."
+                        ),
+                        args_schema=order_tools.RescheduleOrderArgs,
+                    ),
+                ]
+            )
     if package.fast_path:
         return tools
     return [
@@ -679,12 +811,37 @@ def _cited_chunks(answer: str, chunks: list[Any]) -> list[dict[str, Any]]:
 _MONEY_TOOLS = frozenset({"get_quote_inputs", "calculate_quote"})
 
 
+def _order_amounts(order_result: dict[str, Any]) -> set[int]:
+    """Server amounts in an order tool result that the model may quote verbatim.
+
+    A payment link and an order status return ledger figures the model is told
+    to relay; without them the price gate would redraft an honest answer.
+    """
+    amounts: set[int] = set()
+    for key in ("total_cents", "amount_cents"):
+        value = order_result.get(key)
+        if isinstance(value, int):
+            amounts.add(value)
+    ledger = order_result.get("ledger") or {}
+    for key in ("paid_cents", "due_cents"):
+        value = ledger.get(key)
+        if isinstance(value, int):
+            amounts.add(value)
+    for line in order_result.get("lines") or []:
+        for key in ("unit_price_cents", "line_total_cents"):
+            value = line.get(key)
+            if isinstance(value, int):
+                amounts.add(value)
+    return amounts
+
+
 def _grounded_terminal_prose(
     *,
     route: str,
     called_tools: set[str],
     retrieved_chunks: list[dict[str, Any]],
     selections: list[dict[str, Any]],
+    order_grounded: bool = False,
 ) -> bool:
     """Whether the agent's own terminal prose can BE the draft (slice 3).
 
@@ -693,9 +850,16 @@ def _grounded_terminal_prose(
     ``recommend_items`` its items - and no money tool was called. Prose after a
     money tool would bypass the quoting rules, and every other route (conversation,
     order_status, a refusal) is left to the draft node as before.
+
+    32 slice F: an order tool's result IS the material the terminal prose
+    quotes, so that turn takes this branch too. The price gate still judges the
+    figures against the order's engine-computed totals (``order_quote``), so a
+    model-authored amount still cannot pass.
     """
     if called_tools & _MONEY_TOOLS:
         return False
+    if order_grounded:
+        return True
     if route == "knowledge":
         return bool(retrieved_chunks)
     if route == "recommendation":
@@ -716,6 +880,8 @@ async def run(state: AgentState) -> dict[str, Any]:
     retrieved_chunks: list[dict[str, Any]] = []
     selections: list[dict[str, Any]] = []
     engine_quote: dict[str, Any] | None = None
+    order_amounts: set[int] = set()
+    order_grounded = False
     lookup_result: dict[str, Any] | None = None
     answer_text = ""
     structured_response: dict[str, Any] | None = None
@@ -744,6 +910,18 @@ async def run(state: AgentState) -> dict[str, Any]:
         opening_phase = contact is not None and not bool(contact["handed_off"])
         name_known = bool(customer_name)
         email_known = bool(customer_email)
+        # 32 slice F: the ordering config and the open order decide which of the
+        # nine order tools exist this turn. None of this is model input.
+        ordering = await order_tools.load_ordering(conn, ctx.tenant_id)
+        open_order = None
+        tenant_slug = ""
+        if ordering is not None:
+            open_order = await order_tools.find_open_order(
+                conn, ctx.tenant_id, UUID(state["conversation_id"])
+            )
+            tenant_slug = (
+                await conn.fetchval("select slug from tenants where id = $1", ctx.tenant_id) or ""
+            )
         customer_turns = sum(1 for m in state["messages"] if m["role"] == "customer")
         # The system injected the name ask, so the system owns capturing the reply:
         # relying on the model to call set_customer_contact left the name unstored
@@ -765,8 +943,33 @@ async def run(state: AgentState) -> dict[str, Any]:
         # draft node re-enters on a redraft with no package of its own, and
         # re-reading the tenant there is the per-turn query this ticket removes.
         contract = contract_prelude(package.business_name, package.voice)
-        tools = _tools_for(package)
-        system_prompt = _system_prompt(package, spotlight)
+        tools = _tools_for(
+            package,
+            ordering=ordering,
+            identity=name_known and email_known,
+            open_order=open_order is not None,
+        )
+        order_context = (
+            order_tools.ToolContext(
+                tenant_id=ctx.tenant_id,
+                conversation_id=UUID(state["conversation_id"]),
+                customer_name=customer_name or None,
+                customer_email=customer_email or None,
+                slug=tenant_slug,
+                ordering=ordering,
+            )
+            if ordering is not None
+            else None
+        )
+        last_customer_message = next(
+            (
+                message["content"]
+                for message in reversed(state["messages"])
+                if message["role"] == "customer"
+            ),
+            "",
+        )
+        system_prompt = _system_prompt(package, spotlight, ordering=ordering)
         followup_context = _structured_followup_context(state["messages"])
         if followup_context:
             system_prompt += "\n\n" + followup_context
@@ -1112,6 +1315,56 @@ async def run(state: AgentState) -> dict[str, Any]:
                                 "latency_ms": int((time.perf_counter() - started) * 1000),
                             }
                         )
+                    elif call.name in order_tools.ORDER_TOOL_NAMES and order_context is not None:
+                        arg_model = order_tools.ORDER_TOOL_ARGS[call.name]
+                        parsed_args = arg_model.model_validate(call.args)
+                        order_result = await order_tools.run_order_tool(
+                            call.name,
+                            order_context,
+                            parsed_args,
+                            last_customer_message=last_customer_message,
+                        )
+                        order_grounded = True
+                        order_amounts |= _order_amounts(order_result)
+                        if order_result.get("ok") and isinstance(
+                            order_result.get("total_cents"), int
+                        ):
+                            total = int(order_result["total_cents"])
+                            order_quote = {
+                                "line_items": [
+                                    {
+                                        "label": line.get("name") or "",
+                                        "quantity": line.get("quantity") or 0,
+                                        "unit_amount_cents": line.get("unit_price_cents") or 0,
+                                        "line_total_cents": line.get("line_total_cents") or 0,
+                                    }
+                                    for line in order_result.get("lines") or []
+                                ],
+                                "subtotal_cents": total,
+                                "tax_cents": 0,
+                                "total_cents": total,
+                            }
+                            if engine_quote is None:
+                                engine_quote = order_quote
+                        for alternative in order_result.get("alternatives") or []:
+                            if isinstance(alternative.get("price_cents"), int):
+                                selections.append(
+                                    {
+                                        "offering_id": alternative.get("offering_id"),
+                                        "price_cents": alternative["price_cents"],
+                                    }
+                                )
+                        result_text = _tool_result(spotlight, order_result)
+                        writer(
+                            {
+                                "type": "tool_call",
+                                "name": call.name,
+                                "arguments": call.args,
+                                "result": order_result,
+                                "success": True,
+                                "latency_ms": int((time.perf_counter() - started) * 1000),
+                            }
+                        )
                     else:
                         logger.warning("unknown tool requested: %s", call.name)
                         result_text = _tool_result(
@@ -1273,6 +1526,7 @@ async def run(state: AgentState) -> dict[str, Any]:
         called_tools=called_tools,
         retrieved_chunks=retrieved_chunks,
         selections=selections,
+        order_grounded=order_grounded,
     ):
         # Slice 3: the terminal round's prose is grounded in what the tool that
         # ran before it put in the prompt - ``search_knowledge`` now returns the
@@ -1313,6 +1567,7 @@ async def run(state: AgentState) -> dict[str, Any]:
             "retrieved_chunks": grounding,
             "selections": selections,
             "engine_quote": engine_quote,
+            "order_amounts_cents": sorted(order_amounts),
             "lookup": lookup_result,
             "owner_material": package.owner_material(),
             "offerings_text": package.offerings_text(),
@@ -1338,6 +1593,7 @@ async def run(state: AgentState) -> dict[str, Any]:
         "retrieved_chunks": retrieved_chunks,
         "selections": selections,
         "engine_quote": engine_quote,
+        "order_amounts_cents": sorted(order_amounts),
         "lookup": lookup_result,
         "owner_material": package.owner_material(),
         "offerings_text": package.offerings_text(),
