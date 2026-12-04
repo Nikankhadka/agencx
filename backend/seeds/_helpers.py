@@ -245,17 +245,26 @@ async def insert_orders(
     tenant_id: UUID,
     rows: list[tuple[str, str, str, str, dict[str, Any]]],
 ) -> None:
-    """(ref_code, kind, customer_ref, status, details) rows."""
+    """(ref_code, kind, customer_ref, status, details) rows.
+
+    Migration 0039 backfills existing rows, but seeds run afterward, so a new
+    row inserted without ``state`` would default to ``draft``. Derive the same
+    mapping here (closed/completed/fulfilled -> completed, else confirmed)
+    instead of repeating it in every seed caller.
+    """
     for ref_code, kind, customer_ref, status, details in rows:
+        state = "completed" if status in {"closed", "completed", "fulfilled"} else "confirmed"
         await conn.execute(
-            "insert into orders (tenant_id, ref_code, kind, customer_ref, status, details) "
-            "values ($1, $2, $3, $4, $5, $6)",
+            "insert into orders "
+            "(tenant_id, ref_code, kind, customer_ref, status, details, state) "
+            "values ($1, $2, $3, $4, $5, $6, $7)",
             tenant_id,
             ref_code,
             kind,
             customer_ref,
             status,
             json.dumps(details),
+            state,
         )
 
 

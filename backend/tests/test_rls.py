@@ -127,11 +127,24 @@ async def _seed_tenant(conn: asyncpg.Connection[Any], slug: str, name: str) -> u
         tenant_id,
         conversation_id,
     )
+    order_id: uuid.UUID = await conn.fetchval(
+        """
+        insert into orders (tenant_id, ref_code, kind, status, state)
+        values ($1, 'R-1', 'repair', 'open', 'confirmed') returning id
+        """,
+        tenant_id,
+    )
     await conn.execute(
         """
-        insert into orders (tenant_id, ref_code, kind, status)
-        values ($1, 'R-1', 'repair', 'open')
+        insert into order_lines (
+          tenant_id, order_id, name_snapshot, quantity, unit_price_cents, line_total_cents
+        ) values ($1, $2, 'Widget', 1, 500, 500)
         """,
+        tenant_id,
+        order_id,
+    )
+    await conn.execute(
+        "insert into leads (tenant_id, intent, customer_name) values ($1, 'contact', 'Seed')",
         tenant_id,
     )
     await conn.execute(
@@ -216,7 +229,7 @@ async def test_tenant_admin_sees_only_own_tenant_everywhere(
     seeded_tenants: SeedTenants,
 ) -> None:
     tables = await _tenant_scoped_tables(superuser_conn)
-    assert len(tables) == 19, f"expected 19 tenant-scoped tables, found {len(tables)}: {tables}"
+    assert len(tables) == 21, f"expected 21 tenant-scoped tables, found {len(tables)}: {tables}"
 
     async with db.tenant_context(seeded_tenants.a_id, "tenant_admin", pool=app_pool) as conn:
         for table, id_col in tables:
@@ -279,6 +292,90 @@ async def test_cross_tenant_insert_is_rejected_by_rls(
             )
 
 
+async def test_role_branch_guards_order_line_and_lead_writes(
+    superuser_conn: asyncpg.Connection[Any],
+    app_pool: db.AppPool,
+    seeded_tenants: SeedTenants,
+) -> None:
+    """0039's role branch: customers may capture a lead but never write money
+    lines; staff read both and write neither; the owner writes both."""
+    order_id = await superuser_conn.fetchval(
+        "select id from orders where tenant_id = $1 limit 1", seeded_tenants.a_id
+    )
+    offering_id = await superuser_conn.fetchval(
+        "select id from offerings where tenant_id = $1 limit 1", seeded_tenants.a_id
+    )
+
+    async with db.tenant_context(seeded_tenants.a_id, "customer", pool=app_pool) as conn:
+        await conn.execute(
+            "insert into leads (tenant_id, intent, source, customer_name) "
+            "values ($1, 'quote', 'chat', 'Customer lead')",
+            seeded_tenants.a_id,
+        )
+    # Each rejected statement runs in its own transaction: a row-level security
+    # failure aborts the current transaction.
+    async with db.tenant_context(seeded_tenants.a_id, "customer", pool=app_pool) as conn:
+        with pytest.raises(
+            asyncpg.exceptions.InsufficientPrivilegeError, match="row-level security"
+        ):
+            await conn.execute(
+                "insert into order_lines "
+                "(tenant_id, order_id, offering_id, name_snapshot, quantity, "
+                "unit_price_cents, line_total_cents) "
+                "values ($1, $2, $3, 'Customer line', 1, 100, 100)",
+                seeded_tenants.a_id,
+                order_id,
+                offering_id,
+            )
+    async with db.tenant_context(seeded_tenants.a_id, "customer", pool=app_pool) as conn:
+        with pytest.raises(
+            asyncpg.exceptions.InsufficientPrivilegeError, match="row-level security"
+        ):
+            await conn.execute(
+                "update order_lines set notes = 'customer edit' where tenant_id = $1",
+                seeded_tenants.a_id,
+            )
+
+    async with db.tenant_context(seeded_tenants.a_id, "staff", pool=app_pool) as conn:
+        assert (
+            await conn.fetchval(
+                "select count(*) from order_lines where tenant_id = $1", seeded_tenants.a_id
+            )
+            > 0
+        )
+        assert (
+            await conn.fetchval(
+                "select count(*) from leads where tenant_id = $1", seeded_tenants.a_id
+            )
+            > 0
+        )
+    async with db.tenant_context(seeded_tenants.a_id, "staff", pool=app_pool) as conn:
+        with pytest.raises(
+            asyncpg.exceptions.InsufficientPrivilegeError, match="row-level security"
+        ):
+            await conn.execute(
+                "insert into leads (tenant_id, intent, customer_name) "
+                "values ($1, 'contact', 'Staff lead')",
+                seeded_tenants.a_id,
+            )
+
+    async with db.tenant_context(seeded_tenants.a_id, "tenant_admin", pool=app_pool) as conn:
+        await conn.execute(
+            "insert into order_lines "
+            "(tenant_id, order_id, offering_id, name_snapshot, quantity, "
+            "unit_price_cents, line_total_cents) "
+            "values ($1, $2, $3, 'Owner line', 1, 100, 100)",
+            seeded_tenants.a_id,
+            order_id,
+            offering_id,
+        )
+        await conn.execute(
+            "insert into leads (tenant_id, intent, customer_name) "
+            "values ($1, 'contact', 'Owner lead')",
+            seeded_tenants.a_id,
+        )
+
+
 _STAFF_TABLES = {
     "conversations",
     "messages",
@@ -286,6 +383,8 @@ _STAFF_TABLES = {
     "escalations",
     "quotes",
     "orders",
+    "order_lines",
+    "leads",
     "cost_logs",
     "eval_runs",
 }

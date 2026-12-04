@@ -188,6 +188,27 @@ def _tool_result(spotlight: Spotlight, payload: dict[str, Any]) -> str:
     return spotlight.wrap(json.dumps(payload))
 
 
+def _lookup_payload(result: Any) -> dict[str, Any]:
+    """One JSON-safe shape for the model, the tool-call log, and inspection.
+
+    The legacy ``kind``/``status``/``details`` keys stay; the canonical
+    ``state``, time, payment state, and lines ride beside them.
+    """
+    return {
+        "ref_code": result.ref_code,
+        "found": result.found,
+        "status": result.status,
+        "kind": result.kind,
+        "state": result.state,
+        "customer_ref": result.customer_ref,
+        "starts_at": result.starts_at.isoformat() if result.starts_at else None,
+        "payment_state": result.payment_state,
+        "lines": result.lines or [],
+        "details": result.details,
+        "updated_at": result.updated_at.isoformat() if result.updated_at else None,
+    }
+
+
 def _clean_contact(value: str | None, *, limit: int) -> str:
     """One line, no stray whitespace, capped. The value is replayed in prompts."""
     if not value:
@@ -994,30 +1015,14 @@ async def run(state: AgentState) -> dict[str, Any]:
                             ctx.tool_timeout_s,
                             what="order lookup",
                         )
-                        lookup_result = {
-                            "ref_code": result.ref_code,
-                            "found": result.found,
-                            "status": result.status,
-                            "kind": result.kind,
-                        }
-                        result_text = _tool_result(
-                            spotlight,
-                            {
-                                "found": result.found,
-                                "status": result.status,
-                                "kind": result.kind,
-                            },
-                        )
+                        lookup_result = _lookup_payload(result)
+                        result_text = _tool_result(spotlight, lookup_result)
                         writer(
                             {
                                 "type": "tool_call",
                                 "name": "lookup_order_or_ticket",
                                 "arguments": call.args,
-                                "result": {
-                                    "found": result.found,
-                                    "status": result.status,
-                                    "kind": result.kind,
-                                },
+                                "result": _lookup_payload(result),
                                 "success": True,
                                 "latency_ms": int((time.perf_counter() - started) * 1000),
                             }

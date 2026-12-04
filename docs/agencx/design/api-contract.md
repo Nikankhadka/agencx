@@ -222,3 +222,44 @@ planned; the broader R-3 schema audit stays separate.
   run on, so the card starts its timing row from the stored value rather than a
   client-side copy of the constant. A client that predates either field keeps
   reading `mode`, `capabilities`, `labels`, and `summary` unchanged.
+
+## Orders and leads (32, slice B)
+
+All routes below are owner-only (`require_owner`) and run inside
+`tenant_context`; RLS is the second boundary. Slice B ships reads plus the
+seven order state actions. It does not ship order creation over HTTP,
+`mark-paid`, scheduling, payments, capacity, availability, quote creation, or
+`POST /api/leads/{id}/quote`; those are slices C-G.
+
+- `GET /api/orders?state=&from=&to=&limit=` answers the Work list: an array of
+  order summaries ordered newest first. `state` filters the canonical state,
+  `from` / `to` bound `created_at` (ISO-8601), and `limit` is 1-200, default 50.
+  A summary carries `id`, `ref_code` (`O-<base36>`), `kind`, `status` (the
+  display label), `state`, `customer_ref`, `conversation_id`, `lead_id`,
+  `quote_id`, `fulfillment_mode`, `time_mode`, `promise_at`, `starts_at`,
+  `ends_at`, `timezone`, `acceptance_mode`, `total_cents`, `payment_state`,
+  `details`, and the four lifecycle timestamps.
+- `GET /api/orders/{id}` answers one order with its `lines` array. Each line
+  carries `id`, `offering_id` (null after the offering is deleted),
+  `name_snapshot`, `quantity`, `unit_price_cents`, `line_total_cents`,
+  `line_state`, `modifiers`, and `notes`. Unknown or another tenant's order is
+  `404`.
+- `POST /api/orders/{id}/accept`, `/decline`, `/ready`, `/fulfill`, `/complete`,
+  `/cancel`, `/no-show` apply one service-owned transition. An illegal
+  transition is `409` with the domain message; an unknown order is `404`.
+  `accept` moves `pending_owner` (or `quoted`) to `confirmed` and stamps
+  `accepted_at`; `ready` may take a confirmed order through `in_progress` to
+  `ready`; `no-show` is legal only from `confirmed`; `cancel` is legal from any
+  non-terminal state.
+- `GET /api/leads?status=&limit=` answers the lead inbox, newest first. A lead
+  carries `source` (channel), `intent`, contact fields, optional
+  `offering_id`, preferred window, `notes`, `status`, and `order_id`. An
+  unknown status is `422`. Lead creation is a service seam in this slice; the
+  agent tool lands in slice F.
+
+**No-money rule.** No request or service argument carries `total_cents`,
+`unit_price_cents`, or `line_total_cents`. `total_cents` and every line amount
+come from `pricing.engine.compute_quote`, and `unit_price_cents` /
+`line_total_cents` are copied from its `line_items` in the same transaction.
+The order create schema is `extra="forbid"`, so a body carrying money, `state`,
+or `payment_state` is `422`.

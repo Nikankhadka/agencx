@@ -420,8 +420,8 @@ live in the ticket files, not here.
   ledger. Slice A merged as 786ee96 (2026-11-17) after four review rounds and
   delivered deterministic selling-mode inference, one-tap confirm and
   correction, `config.ordering`, the `[Go live] [Edit]` read-back on the
-  confirm screen, and the owner bootstrap `ordering` field. Slices B-H are not
-  started. See
+  confirm screen, and the owner bootstrap `ordering` field. Slice B built on
+  `feat/32-slice-b-leads-orders-lines`; slices C-H not started. See
   [32-selling-modes.md](spec/active/32-selling-modes.md).
 
 ## Spec status

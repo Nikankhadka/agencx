@@ -1,0 +1,370 @@
+"""Orders persistence and the one place the Order state machine is written.
+
+Money enters only through :func:`app.pricing.engine.compute_quote`; callers pass
+offering ids and quantities. The order row is inserted as ``draft``, its lines
+are copied from the engine's ``line_items``, and acceptance then moves it to
+``confirmed`` (auto) or ``pending_owner`` in the same transaction.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any
+from uuid import UUID
+
+import asyncpg
+
+from app.pricing.engine import Selection, SelectionError, compute_quote
+from app.shared import db
+
+from . import ref
+
+
+class OrderError(Exception):
+    """Base class for domain failures the controller maps to HTTP."""
+
+
+class OrderValidationError(OrderError):
+    """The request cannot be turned into an order (unknown/inactive offering)."""
+
+
+class OrderNotFound(OrderError):
+    """No order with this id for this tenant."""
+
+
+class InvalidOrderTransition(OrderError):
+    """The requested action is not legal from the order's current state."""
+
+
+@dataclass(frozen=True)
+class OrderLineInput:
+    offering_id: UUID | str
+    quantity: int
+
+
+_ORDER_COLUMNS = """
+    id, ref_code, kind, status, state, customer_ref, conversation_id, lead_id,
+    quote_id, fulfillment_mode, time_mode, promise_at, starts_at, ends_at,
+    timezone, acceptance_mode, total_cents, payment_state, details, created_at,
+    updated_at, accepted_at, confirmed_at, completed_at, cancelled_at
+"""
+
+_LINE_COLUMNS = """
+    id, offering_id, name_snapshot, quantity, unit_price_cents,
+    line_total_cents, line_state, modifiers, notes
+"""
+
+# The canonical machine from the ticket. Cancellation/expiry are the two edges
+# allowed from every non-terminal state (handled by the table below).
+_ORDER_TRANSITIONS: dict[str, set[str]] = {
+    "draft": {"confirmed", "pending_owner", "quoted", "cancelled", "expired"},
+    "quoted": {"confirmed", "pending_owner", "declined", "cancelled", "expired"},
+    "pending_owner": {"confirmed", "declined", "cancelled", "expired"},
+    "confirmed": {"in_progress", "cancelled", "expired", "no_show"},
+    "in_progress": {"ready", "cancelled", "expired"},
+    "ready": {"fulfilled", "cancelled", "expired"},
+    "fulfilled": {"completed", "cancelled", "expired"},
+    "completed": set(),
+    "cancelled": set(),
+    "declined": set(),
+    "expired": set(),
+    "no_show": set(),
+}
+
+_ACTIONS = {
+    "accept": "confirmed",
+    "decline": "declined",
+    "ready": "ready",
+    "fulfill": "fulfilled",
+    "complete": "completed",
+    "cancel": "cancelled",
+    "no_show": "no_show",
+}
+
+_FULFILLMENT_MODES = {
+    "in_house",
+    "pickup",
+    "delivery",
+    "onsite",
+    "remote",
+    "digital",
+    "shipping",
+}
+_TIME_MODES = {"none", "asap", "slot", "window", "scheduled"}
+
+_STATUS_LABELS = {
+    "draft": "Draft",
+    "quoted": "Quoted",
+    "pending_owner": "Pending approval",
+    "confirmed": "Confirmed",
+    "in_progress": "In progress",
+    "ready": "Ready",
+    "fulfilled": "Fulfilled",
+    "completed": "Completed",
+    "cancelled": "Cancelled",
+    "declined": "Declined",
+    "expired": "Expired",
+    "no_show": "No show",
+}
+
+
+def _status_for(state: str) -> str:
+    return _STATUS_LABELS.get(state, state.replace("_", " ").title())
+
+
+def _json(value: Any, default: Any) -> Any:
+    if isinstance(value, str):
+        return json.loads(value)
+    return value if value is not None else default
+
+
+def _order_row(row: asyncpg.Record) -> dict[str, Any]:
+    data = dict(row)
+    data["details"] = _json(data.get("details"), {})
+    return data
+
+
+def _line_row(row: asyncpg.Record) -> dict[str, Any]:
+    data = dict(row)
+    data["modifiers"] = _json(data.get("modifiers"), {})
+    return data
+
+
+async def list_orders(
+    *,
+    tenant_id: UUID | str,
+    state: str | None = None,
+    from_: datetime | None = None,
+    to: datetime | None = None,
+    limit: int = 50,
+    role: str = "tenant_admin",
+) -> list[dict[str, Any]]:
+    clauses = ["tenant_id = $1"]
+    params: list[Any] = [tenant_id]
+    if state is not None:
+        params.append(state)
+        clauses.append(f"state = ${len(params)}")
+    if from_ is not None:
+        params.append(from_)
+        clauses.append(f"created_at >= ${len(params)}")
+    if to is not None:
+        params.append(to)
+        clauses.append(f"created_at <= ${len(params)}")
+    params.append(limit)
+
+    async with db.tenant_context(tenant_id, role) as conn:
+        rows = await conn.fetch(
+            f"select {_ORDER_COLUMNS} from orders where {' and '.join(clauses)} "
+            f"order by created_at desc limit ${len(params)}",
+            *params,
+        )
+    return [_order_row(row) for row in rows]
+
+
+async def get_order(
+    *, tenant_id: UUID | str, order_id: UUID | str, role: str = "tenant_admin"
+) -> dict[str, Any] | None:
+    async with db.tenant_context(tenant_id, role) as conn:
+        return await _fetch_order(conn, tenant_id, order_id)
+
+
+async def create_order(
+    *,
+    tenant_id: UUID | str,
+    lines: list[OrderLineInput],
+    conversation_id: UUID | str | None = None,
+    customer_ref: str | None = None,
+    fulfillment_mode: str | None = None,
+    time_mode: str | None = None,
+    starts_at: datetime | None = None,
+    ends_at: datetime | None = None,
+    timezone: str | None = None,
+    acceptance: str = "auto",
+    role: str = "tenant_admin",
+) -> dict[str, Any]:
+    if not lines:
+        raise OrderValidationError("an order needs at least one line")
+    if acceptance not in {"auto", "owner", "deposit"}:
+        raise OrderValidationError(f"unknown acceptance mode {acceptance!r}")
+    if fulfillment_mode is not None and fulfillment_mode not in _FULFILLMENT_MODES:
+        raise OrderValidationError(f"unknown fulfillment mode {fulfillment_mode!r}")
+    if time_mode is not None and time_mode not in _TIME_MODES:
+        raise OrderValidationError(f"unknown time mode {time_mode!r}")
+
+    selections = [
+        Selection(kind="item", code_or_id=str(line.offering_id), quantity=line.quantity)
+        for line in lines
+    ]
+
+    async with db.tenant_context(tenant_id, role) as conn:
+        try:
+            quote = await compute_quote(conn, UUID(str(tenant_id)), selections)
+        except SelectionError as exc:
+            raise OrderValidationError(str(exc)) from exc
+
+        final_state = "confirmed" if acceptance == "auto" else "pending_owner"
+        for attempt in range(ref.MAX_ATTEMPTS):
+            ref_code = ref.order_ref()
+            try:
+                # A savepoint per attempt: a reference collision rolls back just
+                # this candidate without aborting the tenant transaction.
+                async with conn.transaction():
+                    order_id = await conn.fetchval(
+                        """
+                        insert into orders (
+                          tenant_id, ref_code, kind, customer_ref, status, state,
+                          conversation_id, fulfillment_mode, time_mode, starts_at,
+                          ends_at, timezone, acceptance_mode, total_cents,
+                          payment_state
+                        ) values (
+                          $1, $2, 'order', $3, $4, 'draft', $5, $6, $7, $8, $9,
+                          $10, $11, $12, 'unpaid'
+                        )
+                        returning id
+                        """,
+                        tenant_id,
+                        ref_code,
+                        customer_ref,
+                        _status_for("draft"),
+                        conversation_id,
+                        fulfillment_mode,
+                        time_mode,
+                        starts_at,
+                        ends_at,
+                        timezone,
+                        acceptance,
+                        quote.total_cents,
+                    )
+                    for line, item in zip(lines, quote.line_items, strict=True):
+                        await conn.execute(
+                            """
+                            insert into order_lines (
+                              tenant_id, order_id, offering_id, name_snapshot,
+                              quantity, unit_price_cents, line_total_cents
+                            ) values ($1, $2, $3, $4, $5, $6, $7)
+                            """,
+                            tenant_id,
+                            order_id,
+                            UUID(str(line.offering_id)),
+                            item.label,
+                            item.quantity,
+                            item.unit_amount_cents,
+                            item.line_total_cents,
+                        )
+                    await _move(conn, tenant_id, order_id, final_state)
+                created = await _fetch_order(conn, tenant_id, order_id)
+                if created is None:
+                    raise OrderNotFound("order not found after creation")
+                return created
+            except asyncpg.UniqueViolationError as exc:
+                if exc.constraint_name != "orders_tenant_id_ref_code_key":
+                    raise
+                if attempt == ref.MAX_ATTEMPTS - 1:
+                    raise OrderValidationError(
+                        "could not allocate a unique order reference"
+                    ) from exc
+
+    raise AssertionError("unreachable")
+
+
+async def apply_action(
+    *,
+    tenant_id: UUID | str,
+    order_id: UUID | str,
+    action: str,
+    role: str = "tenant_admin",
+) -> dict[str, Any]:
+    target = _ACTIONS.get(action)
+    if target is None:
+        raise ValueError(f"unknown order action {action!r}")
+
+    async with db.tenant_context(tenant_id, role) as conn:
+        row = await conn.fetchrow(
+            "select state from orders where tenant_id = $1 and id = $2 for update",
+            tenant_id,
+            order_id,
+        )
+        if row is None:
+            raise OrderNotFound("order not found")
+        state = str(row["state"])
+
+        if action == "accept":
+            if state not in {"pending_owner", "quoted"}:
+                raise InvalidOrderTransition(f"cannot accept an order in state {state}")
+            await _move(conn, tenant_id, order_id, "confirmed", accepted=True)
+        elif action == "ready" and state == "confirmed":
+            # The board has no separate "start" tap; preparing then ready is one
+            # action made of two legal edges from the machine, committed together.
+            async with conn.transaction():
+                await _move(conn, tenant_id, order_id, "in_progress")
+                await _move(conn, tenant_id, order_id, "ready")
+        else:
+            await _move(conn, tenant_id, order_id, target)
+
+        result = await _fetch_order(conn, tenant_id, order_id)
+    if result is None:
+        raise OrderNotFound("order not found")
+    return result
+
+
+async def _move(
+    conn: db.AppConnection,
+    tenant_id: UUID | str,
+    order_id: UUID | str,
+    target: str,
+    *,
+    accepted: bool = False,
+) -> None:
+    current = await conn.fetchval(
+        "select state from orders where tenant_id = $1 and id = $2", tenant_id, order_id
+    )
+    if current is None:
+        raise OrderNotFound("order not found")
+    current = str(current)
+    if target not in _ORDER_TRANSITIONS.get(current, set()):
+        raise InvalidOrderTransition(f"cannot move order from {current} to {target}")
+
+    sets = ["state = $3", "status = $4"]
+    if target == "confirmed":
+        sets.append("confirmed_at = coalesce(confirmed_at, now())")
+    if target == "completed":
+        sets.append("completed_at = now()")
+    if target in {"cancelled", "declined", "expired"}:
+        sets.append("cancelled_at = coalesce(cancelled_at, now())")
+    if accepted:
+        sets.append("accepted_at = now()")
+
+    updated = await conn.fetchval(
+        f"update orders set {', '.join(sets)} "
+        "where tenant_id = $1 and id = $2 and state = $5 returning id",
+        tenant_id,
+        order_id,
+        target,
+        _status_for(target),
+        current,
+    )
+    if updated is None:
+        raise InvalidOrderTransition(f"order changed while moving from {current} to {target}")
+
+
+async def _fetch_order(
+    conn: db.AppConnection, tenant_id: UUID | str, order_id: UUID | str
+) -> dict[str, Any] | None:
+    row = await conn.fetchrow(
+        f"select {_ORDER_COLUMNS} from orders where tenant_id = $1 and id = $2",
+        tenant_id,
+        order_id,
+    )
+    if row is None:
+        return None
+    order = _order_row(row)
+    lines = await conn.fetch(
+        f"select {_LINE_COLUMNS} from order_lines "
+        "where tenant_id = $1 and order_id = $2 order by created_at, id",
+        tenant_id,
+        order_id,
+    )
+    order["lines"] = [_line_row(line) for line in lines]
+    return order

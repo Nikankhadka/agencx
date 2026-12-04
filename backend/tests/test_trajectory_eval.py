@@ -423,8 +423,8 @@ async def test_run_case_captures_steps_lookup_and_terminal_state(
         )
         await superuser_conn.execute("insert into tenant_config (tenant_id) values ($1)", tenant_id)
         await superuser_conn.execute(
-            "insert into orders (tenant_id, ref_code, kind, status, details) "
-            "values ($1, 'R-1003', 'repair', 'ready_for_pickup', $2)",
+            "insert into orders (tenant_id, ref_code, kind, status, details, state) "
+            "values ($1, 'R-1003', 'repair', 'ready_for_pickup', $2, 'confirmed')",
             tenant_id,
             json.dumps({}),
         )
@@ -457,12 +457,15 @@ async def test_run_case_captures_steps_lookup_and_terminal_state(
             "price_gate",
             "inspection",
         ]
-        assert trajectory.final_state["lookup"] == {
-            "ref_code": "R-1003",
-            "found": True,
-            "status": "ready_for_pickup",
-            "kind": "repair",
-        }
+        lookup = trajectory.final_state["lookup"]
+        assert lookup["ref_code"] == "R-1003"
+        assert lookup["found"] is True
+        assert lookup["status"] == "ready_for_pickup"
+        assert lookup["kind"] == "repair"
+        # Slice B's additive fields ride beside the legacy four.
+        assert lookup["state"] == "confirmed"
+        assert lookup["payment_state"] == "unpaid"
+        assert lookup["lines"] == []
         assert trajectory.quote_exists is False
         assert trajectory.escalation_exists is False
         assert trajectory.cost_usd == 0.0  # honest zero until T-030 writes cost_logs

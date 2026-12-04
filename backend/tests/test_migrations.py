@@ -25,6 +25,8 @@ EXPECTED_TABLES = {
     "pricing_rules",
     "quotes",
     "orders",
+    "order_lines",
+    "leads",
     "escalations",
     "eval_runs",
     "cost_logs",
@@ -80,8 +82,10 @@ async def test_all_migrations_recorded(superuser_conn: asyncpg.Connection[Any]) 
     # 0036 adds RF-4's offerings.pricing_wording, the display-only alternative
     # to a fixed price; 0037 adds RF-10's conversations.opening_name_asks, the
     # persisted opening-phase preferred-name ask counter; 0038 adds D44's
-    # conversations.resolved_at, the conversation-level resolution marker.
-    assert len(on_disk) == 38, "expected migrations 0001-0038"
+    # conversations.resolved_at, the conversation-level resolution marker; 0039
+    # adds ticket 32 slice B's order state/lines, leads, offering ordering axes,
+    # and the quotes lifecycle extension.
+    assert len(on_disk) == 39, "expected migrations 0001-0039"
     applied = await superuser_conn.fetch("select version from schema_migrations order by version")
     assert [r["version"] for r in applied] == on_disk
 

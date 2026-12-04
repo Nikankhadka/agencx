@@ -494,6 +494,112 @@ create unique index escalations_open_conversation_idx   -- T-020: no duplicate o
 
 All Shape A.
 
+### Ticket 32, slice B: order kernel, lines, and leads (migration 0039)
+
+`orders` gains the canonical `state` beside the legacy display `status`, plus
+`conversation_id`, `lead_id`, `quote_id`, `fulfillment_mode`, `time_mode`,
+`promise_at`, `starts_at`, `ends_at`, `timezone`, `acceptance_mode` (`auto`,
+`owner`, `deposit`), `total_cents`, `payment_state`, and the `accepted_at` /
+`confirmed_at` / `completed_at` / `cancelled_at` stamps. Existing rows backfill
+`completed` for `status` in (`closed`, `completed`, `fulfilled`), else
+`confirmed`. The service writes `status` as a neutral label derived from
+`state`; logic never branches on it.
+
+```sql
+create table order_lines (
+  id                uuid primary key default gen_random_uuid(),
+  tenant_id         uuid not null references tenants(id) on delete cascade,
+  order_id          uuid not null,
+  offering_id       uuid,
+  name_snapshot     text not null,
+  quantity          integer not null check (quantity > 0),
+  unit_price_cents  integer not null check (unit_price_cents >= 0),
+  line_total_cents  integer not null check (line_total_cents >= 0),
+  line_state        text not null default 'pending'
+    check (line_state in ('pending','ready','fulfilled','cancelled','substituted')),
+  modifiers         jsonb not null default '{}',
+  notes             text not null default '',
+  created_at        timestamptz not null default now(),
+  updated_at        timestamptz not null default now(),
+  unique (tenant_id, id),
+  foreign key (tenant_id, order_id) references orders (tenant_id, id) on delete cascade,
+  foreign key (tenant_id, offering_id) references offerings (tenant_id, id)
+    on delete set null (offering_id)
+);
+
+create table leads (
+  id               uuid primary key default gen_random_uuid(),
+  tenant_id        uuid not null references tenants(id) on delete cascade,
+  conversation_id  uuid,
+  source           text not null default 'chat'
+    check (source in ('chat','form','phone','walk_in','social','other')),
+  intent           text not null check (intent in ('order','booking','quote','contact')),
+  customer_name    text,
+  customer_email   text,
+  customer_phone   text,
+  offering_id      uuid,
+  preferred_start  timestamptz,
+  preferred_end    timestamptz,
+  notes            text not null default '',
+  status           text not null default 'new'
+    check (status in ('new','contacted','quoted','won','lost','expired')),
+  order_id         uuid,
+  created_at       timestamptz not null default now(),
+  updated_at       timestamptz not null default now(),
+  unique (tenant_id, id),
+  foreign key (tenant_id, offering_id) references offerings (tenant_id, id)
+    on delete set null (offering_id)
+);
+```
+
+Both are Shape A. `unit_price_cents` and `line_total_cents` come only from the
+pricing engine or an offering's fixed price; no request carries them. The
+`set null (offering_id)` column list is required: a plain composite set null
+would also try to null the NOT NULL `tenant_id`. Deleting an offering keeps the
+line's name, quantity, and money snapshot.
+
+`offerings` gains `purchase_mode`, `fulfillment_modes`, `time_mode`,
+`duration_minutes`, `buffer_before_minutes`, `buffer_after_minutes`,
+`capacity_per_slot`, `stock_mode`, `sold_out`, `acceptance_mode`, `deposit_bps`,
+and `lead_time_minutes`.
+
+`quotes` gains `order_id`, `lead_id`, `source` (`instant`, `owner`), `ref_code`
+(`Q-<base36>`, unique per tenant, nullable for legacy rows), and
+`accepted_at` / `declined_at`. Its status check now allows `accepted` and
+`declined`; the immutability trigger keeps amounts, id, conversation, and the
+new identity columns frozen while allowing `draft -> sent`, `draft -> expired`,
+`sent -> accepted`, `sent -> declined`, `sent -> expired`, `accepted -> expired`,
+and identity.
+
+**Order state machine**
+
+```text
+draft --auto--> confirmed
+draft --owner--> pending_owner --accept--> confirmed
+draft --quote--> quoted --accept--> confirmed
+                     \--owner--> pending_owner --accept--> confirmed
+                     \--decline--> declined
+pending_owner --decline--> declined
+confirmed -> in_progress -> ready -> fulfilled -> completed
+any non-terminal -> cancelled | expired
+confirmed -> no_show
+```
+
+`draft` has active holds, `pending_owner` waits on the owner, `confirmed`
+commits them, and `cancelled` / `declined` / `expired` / `no_show` are terminal.
+The order service is the only writer; the agent may request actions but never
+sets `state` directly.
+
+**Lead state machine**
+
+```text
+new -> contacted -> quoted -> won | lost
+   \-> expired
+```
+
+A lead becomes `won` when its order is confirmed, `lost` when the owner
+declines, and `expired` when the response window passes.
+
 ## 7. Eval and cost
 
 ```sql

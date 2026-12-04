@@ -19,7 +19,9 @@ from app.features.conversations.api import router as conversations_router
 from app.features.dashboards.api import router as dashboards_router
 from app.features.escalations.api import router as escalations_router
 from app.features.knowledge.api import router as knowledge_router
+from app.features.leads.api import router as leads_router
 from app.features.onboarding.api import router as onboarding_router
+from app.features.orders.api import router as orders_router
 from app.features.platform.api import router as platform_router
 from app.features.pricing.api import router as pricing_router
 from app.features.tenants.api import router as tenants_router
@@ -213,6 +215,8 @@ app.include_router(conversations_router)
 app.include_router(escalations_router)
 app.include_router(pricing_router)
 app.include_router(dashboards_router)
+app.include_router(orders_router)
+app.include_router(leads_router)
 
 
 @app.get("/health", response_model=HealthResponse)

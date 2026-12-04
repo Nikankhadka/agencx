@@ -131,6 +131,9 @@ async def _monetary_column_violations(
             str(r["column_name"]),
             str(r["data_type"]),
         )
+        # Basis points are a rate, not a monetary amount (offering deposit_bps).
+        if column_name.endswith("_bps"):
+            continue
         if not _MONETARY_NAME_RE.search(column_name):
             continue
         if (table_name, column_name) in allowed_exceptions:

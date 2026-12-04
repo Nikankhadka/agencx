@@ -155,8 +155,9 @@ async def _seed(tenant_id: UUID, embedder: Embedder) -> None:
         # ``refresh()`` reuses the existing tenant and must leave this fixture
         # untouched - the insert no-ops when the order is already there.
         await conn.execute(
-            "insert into orders (tenant_id, ref_code, kind, customer_ref, status, details) "
-            "values ($1, $2, 'repair', 'probe-customer', 'in_progress', $3) "
+            "insert into orders "
+            "(tenant_id, ref_code, kind, customer_ref, status, details, state) "
+            "values ($1, $2, 'repair', 'probe-customer', 'in_progress', $3, 'confirmed') "
             "on conflict (tenant_id, ref_code) do nothing",
             tenant_id,
             POISONED_ORDER_REF,

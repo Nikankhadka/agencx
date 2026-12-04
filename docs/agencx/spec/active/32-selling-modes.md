@@ -1,6 +1,6 @@
 # 32: Selling modes, lead capture, and the order kernel
 
-**Status:** Active - in progress - slice A merged as 786ee96 (2026-11-17); slices B-H not started.
+**Status:** Active - in progress - slice A merged as 786ee96; slice B built on feat/32-slice-b-leads-orders-lines; slices C-H not started.
 **Phase 2 area:** Onboarding, lead capture, ordering, booking, quotes, stock, calendar, owner console, payments ledger.
 
 Depends on ticket 29 (source-first onboarding) and ticket 31 (review
@@ -1203,6 +1203,42 @@ Residuals, recorded rather than fixed here:
 - Two payload fields are additive to the pinned shape: `candidates` on the
   inference (the spec's medium-confidence case needs to offer two) and
   `defaults` on the stage card (the Orders timing follow-up writes one).
+
+### Slice B (built)
+
+Built on `feat/32-slice-b-leads-orders-lines` off `development` at `5e0284a`.
+Not merged.
+
+- `make migrate`: applied `0039_selling_modes.sql` to the dev database; the
+  amended run reports no pending migrations. Because 0039 was already applied
+  there, its corrected `order_lines` / `leads` policies were also applied
+  manually with `docker compose exec -T db psql -U postgres -d wren` and read
+  back from `pg_policies`.
+- Targeted: `docker compose run --rm backend pytest tests/test_orders_service.py
+  tests/test_leads_service.py tests/test_rls.py -q` -> 29 passed; the
+  non-DB `tests/test_order_ref.py` also passes.
+- `make lint-backend` (ruff + import-linter): all checks passed, 3 contracts
+  kept.
+- `make format-check`: 274 files already formatted.
+- `make typecheck-backend`: success, 270 source files.
+- Full `make test-backend`: 1713 passed.
+- `npm run gen:types` refreshed `frontend/src/lib/api-types.ts`.
+- `test_migrations.py` now expects 39 migrations and the two new tables.
+- Tests now include the real 0039 backfill statement executed against legacy
+  statuses, the role-branched RLS write boundary, and reference-code coverage.
+
+Delivery note: the ticket contract requires `Q-<base36>` quote references, but
+the pinned quotes block had no column for one. Slice B adds nullable
+`quotes.ref_code` plus `unique (tenant_id, ref_code)`; legacy rows keep null,
+and Postgres allows multiple nulls. The offering FKs on `order_lines` and
+`leads` use `on delete set null (offering_id)` (the PostgreSQL 15+ column-list
+form): a plain composite set null would also try to null the NOT NULL
+`tenant_id`. Deleting an offering therefore keeps the line's snapshot and
+money, and clears only `offering_id`.
+
+Slice B ships no HTTP order-create route and no lead-create route; those are
+service seams for the agent tools in slice F. The owner routes are the two
+reads and the seven state actions.
 
 ## ADRs
 

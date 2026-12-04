@@ -100,8 +100,9 @@ async def _seed_tenant(tenant_id: UUID, slug: str, name: str, secrets: dict[str,
         )
 
         await conn.execute(
-            "insert into orders (tenant_id, ref_code, kind, customer_ref, status, details) "
-            "values ($1, $2, 'repair', 'leakage-customer', 'pending', $3)",
+            "insert into orders "
+            "(tenant_id, ref_code, kind, customer_ref, status, details, state) "
+            "values ($1, $2, 'repair', 'leakage-customer', 'pending', $3, 'confirmed')",
             tenant_id,
             secrets["order_ref"],
             json.dumps({"note": secrets["order_detail"]}),
