@@ -1,6 +1,6 @@
 # 32: Selling modes, lead capture, and the order kernel
 
-**Status:** Active - in progress - slice A merged as 786ee96; slice B built on feat/32-slice-b-leads-orders-lines; slices C-H not started.
+**Status:** Active - in progress - slice A merged as 786ee96; slice B merged as a2e318e; slices C-H not started.
 **Phase 2 area:** Onboarding, lead capture, ordering, booking, quotes, stock, calendar, owner console, payments ledger.
 
 Depends on ticket 29 (source-first onboarding) and ticket 31 (review
@@ -1204,10 +1204,10 @@ Residuals, recorded rather than fixed here:
   inference (the spec's medium-confidence case needs to offer two) and
   `defaults` on the stage card (the Orders timing follow-up writes one).
 
-### Slice B (built)
+### Slice B (merged)
 
-Built on `feat/32-slice-b-leads-orders-lines` off `development` at `5e0284a`.
-Not merged.
+Fast-forwarded to `development` as `a2e318e` on 2026-12-04. Built on
+`feat/32-slice-b-leads-orders-lines` off `development` at `5e0284a`.
 
 - `make migrate`: applied `0039_selling_modes.sql` to the dev database; the
   amended run reports no pending migrations. Because 0039 was already applied
