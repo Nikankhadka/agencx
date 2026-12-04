@@ -1,6 +1,6 @@
 # 32: Selling modes, lead capture, and the order kernel
 
-**Status:** Active - in progress - slices A-C merged (A 786ee96, B a2e318e, C 1f6bbbe); slices D-H not started.
+**Status:** Active - in progress - slices A-D merged (A 786ee96, B a2e318e, C 1f6bbbe, D db01790); slices E-H not started.
 **Phase 2 area:** Onboarding, lead capture, ordering, booking, quotes, stock, calendar, owner console, payments ledger.
 
 Depends on ticket 29 (source-first onboarding) and ticket 31 (review
@@ -1277,6 +1277,43 @@ Residuals, recorded rather than fixed here:
   customer-role read is safe; `expire_holds` is owner cleanup and runs on reserve.
 - No HTTP capacity route yet; `adjust` is a service seam for the owner Stock
   screen in slice G.
+
+### Slice D (merged)
+
+Merged into `development` on 2026-12-04 as `db01790`, fast-forwarded from
+`feat/32-slice-d-availability-calendar` (branched off `development` at
+`f94a1d3`). A docs-only correction to `api-contract.md` landed in the amended
+slice commit.
+
+- Targeted suite: 69 passed.
+- `make lint`: green. `make typecheck`: green.
+- Full `make test-backend`: 1744 passed. `make test-frontend`: 455 passed.
+- `make build`: Next.js production build compiled successfully.
+
+Slice D covers derived slots from weekly rules per pool in the tenant timezone,
+extra and blocked exceptions, buffers that extend the occupied window while the
+customer-facing duration stays the service duration, per-offering lead time, an
+`asap` promise, `GET /api/schedule`, `POST /api/availability/exceptions`,
+migration 0041, and the `/work/calendar` projection. Slots are never persisted:
+a hold that is released removes its slot from availability.
+
+Residuals, recorded rather than fixed here:
+
+- Slots are derived per candidate over `available()` with one query per
+  candidate, marked with a `ponytail:` ceiling (`_MAX_CANDIDATE_CHECKS`); slice
+  G can optimize by fetching the day's holds once.
+- DST: a candidate is skipped when its start or end is a nonexistent local time
+  (spring gap), and the repeated fall-back hour is offered once (`fold=0`).
+- Naive HTTP bounds are read as UTC in `resolve_schedule_range`, while
+  availability reads treat naive as tenant-local. This is latent because the UI
+  sends no bounds.
+- The reservation check picks the first pending interval per pool, so a pool
+  carrying both a per-unit and a per-order requirement would narrow the check if
+  the per-order entry came first. Not reachable from onboarding config today.
+- A zero offering `lead_time_minutes` cannot override a non-zero tenant default,
+  so `0` means "use the default".
+- No route-level httpx test for `/api/schedule` or the 31-day / `422` guards; the
+  pure helper is tested and the service seam covers behavior. E2E is slice H.
 
 ## ADRs
 

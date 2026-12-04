@@ -657,3 +657,14 @@
 ### Conventions
 
 - **Convention: a slice commit is amended with its review fix and the amended hash is the merge hash, recorded in the ticket, progress row, and spec index together.** `make ci` evidence in the spec is the gate run at that final hash (backend 1727, frontend 447 at C).
+
+## Ticket 32 slice D landing - availability and calendar merged (2026-12-04)
+
+### Decisions
+
+- **Decision: capacity holds for interval offerings are stored over the buffered window.** The scheduling service widens the service interval by the offering's before/after buffers before it reserves, so the availability overlap math protects the cleanup buffers without a second check.
+- **Decision: an offering `lead_time_minutes` of `0` means "inherit the tenant default".** The column is NOT NULL default 0, so a non-zero value overrides the tenant default and `0` falls back to it; the tenant default may legitimately be `0`.
+
+### Gotchas
+
+- **Gotcha: two agents running `make test` at once collide on the hardcoded `wren_test` database.** The session fixture drops and recreates it, so concurrent DB test runs destroy each other; serialize backend DB test runs.
