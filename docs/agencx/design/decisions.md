@@ -1715,3 +1715,21 @@ with no new `business_type` column and no settings matrix to maintain.
 **Boundary:** no code branches on a business vertical. A correction writes the
 capabilities and labels and leaves existing orders untouched. The Settings
 surface that adds a second capability lands in slice G, not in slice A.
+
+## D52: One order object with capacity holds
+
+**Decision.** A booking is an order with a time. There is no separate
+`bookings` table and no second state machine. Stock on a shelf, kitchen
+throughput, fixed slots, and shared resources are all rows in
+`capacity_pools` behind one `capacity_holds` lifecycle: `held`, `committed`,
+`released`, or `expired`.
+
+**Why.** The order state machine, history, payments, and Work list are the same
+whichever capability a tenant turned on; a parallel bookings model would double
+every read and every transition. One pool primitive lets a butcher count cuts,
+a kitchen cap per-bucket output, and a salon hold a chair with the same reserve
+and release code.
+
+**Boundary:** a pool is a quantity plus an optional interval, not a calendar
+system. Slots are derived in slice D and never persisted; the hold is the only
+reservation record. Stock is a simple +/- ledger, not supplier inventory.

@@ -600,6 +600,104 @@ new -> contacted -> quoted -> won | lost
 A lead becomes `won` when its order is confirmed, `lost` when the owner
 declines, and `expired` when the response window passes.
 
+### Ticket 32, slice C: capacity pools and holds (migration 0040)
+
+```sql
+create table capacity_pools (
+  id              uuid primary key default gen_random_uuid(),
+  tenant_id       uuid not null references tenants(id) on delete cascade,
+  kind            text not null check (kind in ('stock','throughput','slot','resource')),
+  name            text not null,
+  offering_id     uuid,
+  location_key    text not null default 'default',
+  capacity        integer not null check (capacity >= 0),
+  bucket_minutes  integer check (bucket_minutes is null or bucket_minutes > 0),
+  timezone        text,
+  active          boolean not null default true,
+  created_at      timestamptz not null default now(),
+  updated_at      timestamptz not null default now(),
+  unique (tenant_id, id),
+  foreign key (tenant_id, offering_id) references offerings (tenant_id, id) on delete cascade
+);
+
+create table offering_capacity_requirements (
+  id                 uuid primary key default gen_random_uuid(),
+  tenant_id          uuid not null references tenants(id) on delete cascade,
+  offering_id        uuid not null,
+  pool_id            uuid not null,
+  quantity_per_unit  integer not null default 0 check (quantity_per_unit >= 0),
+  per_order          integer not null default 0 check (per_order >= 0),
+  created_at         timestamptz not null default now(),
+  unique (tenant_id, offering_id, pool_id),
+  check (quantity_per_unit > 0 or per_order > 0),
+  foreign key (tenant_id, offering_id) references offerings (tenant_id, id) on delete cascade,
+  foreign key (tenant_id, pool_id) references capacity_pools (tenant_id, id) on delete cascade
+);
+
+create table capacity_holds (
+  id               uuid primary key default gen_random_uuid(),
+  tenant_id        uuid not null references tenants(id) on delete cascade,
+  order_id         uuid not null,
+  order_line_id    uuid,
+  pool_id          uuid not null,
+  quantity         integer not null check (quantity > 0),
+  starts_at        timestamptz,
+  ends_at          timestamptz,
+  state            text not null default 'held'
+    check (state in ('held','committed','released','expired')),
+  expires_at       timestamptz,
+  idempotency_key  text not null,
+  created_at       timestamptz not null default now(),
+  updated_at       timestamptz not null default now(),
+  unique (tenant_id, idempotency_key),
+  foreign key (tenant_id, order_id) references orders (tenant_id, id) on delete cascade,
+  foreign key (tenant_id, order_line_id) references order_lines (tenant_id, id) on delete cascade,
+  foreign key (tenant_id, pool_id) references capacity_pools (tenant_id, id) on delete cascade
+);
+
+create table capacity_adjustments (
+  id          uuid primary key default gen_random_uuid(),
+  tenant_id   uuid not null references tenants(id) on delete cascade,
+  pool_id     uuid not null,
+  delta       integer not null,
+  reason      text not null
+    check (reason in ('restock','sale','return','correction','owner_override')),
+  order_id    uuid,
+  actor       text not null default 'owner'
+    check (actor in ('owner','system','agent')),
+  note        text not null default '',
+  created_at  timestamptz not null default now(),
+  foreign key (tenant_id, pool_id) references capacity_pools (tenant_id, id) on delete cascade
+);
+```
+
+All Shape A. `capacity_pools`, `offering_capacity_requirements`, and
+`capacity_holds` let a customer read and the owner write; `capacity_adjustments`
+is owner-only. Staff has no capacity surface. `capacity` is the baseline
+on-hand for `stock` and the maximum concurrent quantity per interval for the
+other kinds; `bucket_minutes` is set for `throughput` and fixed `slot` pools and
+null for `resource` and `stock`.
+
+**Hold state machine**
+
+```text
+held -> committed -> released
+  \-> released
+  \-> expired
+```
+
+`held` counts against availability, `committed` is permanent, and `released` /
+`expired` stop counting. The reservation transaction locks every involved pool
+in ascending id order, then writes one hold per line for a per-unit requirement
+and one hold per order for a per-order requirement. The idempotency key is
+`order_id:order_line_id:pool_id:starts_at`, with an empty line segment for an
+order-level hold. Stock availability is
+`capacity + sum(adjustments.delta) - sum(held.quantity)`; an interval pool
+counts `held` and `committed` rows whose window overlaps. Commit writes one
+`sale` adjustment per stock hold, release after commit writes one `return`
+adjustment per stock hold, and the lazy sweep turns stale `held` rows into
+`expired`.
+
 ## 7. Eval and cost
 
 ```sql

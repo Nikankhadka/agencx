@@ -1,6 +1,6 @@
 # 32: Selling modes, lead capture, and the order kernel
 
-**Status:** Active - in progress - slice A merged as 786ee96; slice B merged as a2e318e; slices C-H not started.
+**Status:** Active - in progress - slice A merged as 786ee96; slice B merged as a2e318e; slice C built on feat/32-slice-c-capacity-kernel; slices D-H not started.
 **Phase 2 area:** Onboarding, lead capture, ordering, booking, quotes, stock, calendar, owner console, payments ledger.
 
 Depends on ticket 29 (source-first onboarding) and ticket 31 (review
@@ -1243,10 +1243,42 @@ Slice B ships no HTTP order-create route and no lead-create route; those are
 service seams for the agent tools in slice F. The owner routes are the two
 reads and the seven state actions.
 
+### Slice C (built)
+
+Built on `feat/32-slice-c-capacity-kernel` off `development` at `cd2d6a2`.
+
+- `make migrate`: applied `0040_capacity_kernel.sql` to the dev database.
+- Targeted: `docker compose run --rm backend pytest tests/test_capacity_service.py
+  tests/test_orders_service.py tests/test_rls.py tests/test_migrations.py
+  tests/test_operator_export_offboard_db.py -q` -> 59 passed.
+- `make lint-backend` (ruff + import-linter): all checks passed, 3 contracts kept.
+- `make format-check`: 278 files already formatted.
+- `make typecheck-backend`: success, 274 source files.
+- Full `make test-backend`: 1724 passed.
+
+Slice C covers the stock `none` / `flag` / `counted` modes, per-unit and
+per-order holds, throughput/slot/resource requirements, and the hold lifecycle.
+The order service reserves inside the create savepoint and commits or releases
+inside the same transaction as the state move; `no_show` keeps a committed slot.
+Pool row locks are taken in ascending id order, so the last-unit and last-slot
+races resolve to `sold_out` and `slot_taken` with no negative stock and no double
+booking.
+
+Residuals, recorded rather than fixed here:
+
+- `alternatives` is always empty until slice D derives candidate slots.
+- `available` ignores `bucket_minutes`; slice D turns a throughput pool into
+  time buckets.
+- The TTL sweep is unthrottled (a `ponytail:` note marks the per-tenant throttle
+  upgrade). Availability reads filter expired held rows and never write, so a
+  customer-role read is safe; `expire_holds` is owner cleanup and runs on reserve.
+- No HTTP capacity route yet; `adjust` is a service seam for the owner Stock
+  screen in slice G.
+
 ## ADRs
 
-D51 is recorded in `docs/agencx/design/decisions.md` by this documentation
-commit. D52 and D53 are still to add in their slices.
+D51 and D52 are recorded in `docs/agencx/design/decisions.md` by their
+documentation commits. D53 is still to add in its slice.
 
 - **D51: Selling modes are capability presets, not verticals.** The mode is a
   default bundle of six independent axes; the UI branches on capabilities and

@@ -16,6 +16,7 @@ from uuid import UUID
 
 import asyncpg
 
+from app.features.capacity import service as capacity_service
 from app.pricing.engine import Selection, SelectionError, compute_quote
 from app.shared import db
 
@@ -253,6 +254,10 @@ async def create_order(
                             item.unit_amount_cents,
                             item.line_total_cents,
                         )
+                    # Reserve before acceptance moves the order forward: a
+                    # capacity rejection rolls the order back with the
+                    # savepoint (never retried as a reference collision).
+                    await capacity_service.reserve(conn, tenant_id, order_id)
                     await _move(conn, tenant_id, order_id, final_state)
                 created = await _fetch_order(conn, tenant_id, order_id)
                 if created is None:
@@ -290,18 +295,20 @@ async def apply_action(
             raise OrderNotFound("order not found")
         state = str(row["state"])
 
-        if action == "accept":
-            if state not in {"pending_owner", "quoted"}:
-                raise InvalidOrderTransition(f"cannot accept an order in state {state}")
-            await _move(conn, tenant_id, order_id, "confirmed", accepted=True)
-        elif action == "ready" and state == "confirmed":
-            # The board has no separate "start" tap; preparing then ready is one
-            # action made of two legal edges from the machine, committed together.
-            async with conn.transaction():
+        # The state write and the capacity transition commit together.
+        async with conn.transaction():
+            if action == "accept":
+                if state not in {"pending_owner", "quoted"}:
+                    raise InvalidOrderTransition(f"cannot accept an order in state {state}")
+                await _move(conn, tenant_id, order_id, "confirmed", accepted=True)
+            elif action == "ready" and state == "confirmed":
+                # The board has no separate "start" tap; preparing then ready is
+                # one action made of two legal edges from the machine, committed
+                # together.
                 await _move(conn, tenant_id, order_id, "in_progress")
                 await _move(conn, tenant_id, order_id, "ready")
-        else:
-            await _move(conn, tenant_id, order_id, target)
+            else:
+                await _move(conn, tenant_id, order_id, target)
 
         result = await _fetch_order(conn, tenant_id, order_id)
     if result is None:
@@ -347,6 +354,13 @@ async def _move(
     )
     if updated is None:
         raise InvalidOrderTransition(f"order changed while moving from {current} to {target}")
+
+    if target == "confirmed":
+        await capacity_service.commit(conn, tenant_id, order_id)
+    elif target in {"cancelled", "declined", "expired"}:
+        # no_show deliberately keeps a committed slot; only these three edges
+        # stop counting.
+        await capacity_service.release(conn, tenant_id, order_id, target)
 
 
 async def _fetch_order(

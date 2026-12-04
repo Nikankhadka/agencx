@@ -34,6 +34,10 @@ EXPECTED_TABLES = {
     "tenant_media",
     "offering_categories",
     "offering_category_memberships",
+    "capacity_pools",
+    "offering_capacity_requirements",
+    "capacity_holds",
+    "capacity_adjustments",
 }
 
 
@@ -84,8 +88,9 @@ async def test_all_migrations_recorded(superuser_conn: asyncpg.Connection[Any]) 
     # persisted opening-phase preferred-name ask counter; 0038 adds D44's
     # conversations.resolved_at, the conversation-level resolution marker; 0039
     # adds ticket 32 slice B's order state/lines, leads, offering ordering axes,
-    # and the quotes lifecycle extension.
-    assert len(on_disk) == 39, "expected migrations 0001-0039"
+    # and the quotes lifecycle extension; 0040 adds ticket 32 slice C's capacity
+    # pools, offering requirements, holds, and stock adjustments.
+    assert len(on_disk) == 40, "expected migrations 0001-0040"
     applied = await superuser_conn.fetch("select version from schema_migrations order by version")
     assert [r["version"] for r in applied] == on_disk
 

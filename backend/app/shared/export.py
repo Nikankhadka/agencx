@@ -54,6 +54,10 @@ TENANT_TABLES: tuple[str, ...] = (
     "orders",
     "order_lines",
     "leads",
+    "capacity_pools",
+    "offering_capacity_requirements",
+    "capacity_adjustments",
+    "capacity_holds",
     "cost_logs",
     "eval_runs",
 )

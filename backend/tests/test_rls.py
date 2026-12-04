@@ -147,6 +147,33 @@ async def _seed_tenant(conn: asyncpg.Connection[Any], slug: str, name: str) -> u
         "insert into leads (tenant_id, intent, customer_name) values ($1, 'contact', 'Seed')",
         tenant_id,
     )
+    pool_id: uuid.UUID = await conn.fetchval(
+        "insert into capacity_pools (tenant_id, kind, name, capacity, offering_id) "
+        "values ($1, 'stock', 'Seed pool', 10, $2) returning id",
+        tenant_id,
+        offering_id,
+    )
+    await conn.execute(
+        "insert into offering_capacity_requirements "
+        "(tenant_id, offering_id, pool_id, quantity_per_unit) values ($1, $2, $3, 1)",
+        tenant_id,
+        offering_id,
+        pool_id,
+    )
+    await conn.execute(
+        "insert into capacity_holds "
+        "(tenant_id, order_id, pool_id, quantity, idempotency_key) "
+        "values ($1, $2, $3, 1, 'seed-hold')",
+        tenant_id,
+        order_id,
+        pool_id,
+    )
+    await conn.execute(
+        "insert into capacity_adjustments (tenant_id, pool_id, delta, reason) "
+        "values ($1, $2, 1, 'restock')",
+        tenant_id,
+        pool_id,
+    )
     await conn.execute(
         "insert into escalations (tenant_id, conversation_id, reason) values ($1, $2, 'seed')",
         tenant_id,
@@ -229,7 +256,7 @@ async def test_tenant_admin_sees_only_own_tenant_everywhere(
     seeded_tenants: SeedTenants,
 ) -> None:
     tables = await _tenant_scoped_tables(superuser_conn)
-    assert len(tables) == 21, f"expected 21 tenant-scoped tables, found {len(tables)}: {tables}"
+    assert len(tables) == 25, f"expected 25 tenant-scoped tables, found {len(tables)}: {tables}"
 
     async with db.tenant_context(seeded_tenants.a_id, "tenant_admin", pool=app_pool) as conn:
         for table, id_col in tables:
@@ -373,6 +400,74 @@ async def test_role_branch_guards_order_line_and_lead_writes(
             "insert into leads (tenant_id, intent, customer_name) "
             "values ($1, 'contact', 'Owner lead')",
             seeded_tenants.a_id,
+        )
+
+
+async def test_capacity_is_owner_write_customer_read(
+    superuser_conn: asyncpg.Connection[Any],
+    app_pool: db.AppPool,
+    seeded_tenants: SeedTenants,
+) -> None:
+    """0040: customers read pools and holds (storefront, chat) but no capacity
+    write; adjustments are owner-only. Staff sees none (asserted by the table
+    walk above, since the capacity tables are not in _STAFF_TABLES)."""
+    pool_id = await superuser_conn.fetchval(
+        "select id from capacity_pools where tenant_id = $1 limit 1", seeded_tenants.a_id
+    )
+    order_id = await superuser_conn.fetchval(
+        "select id from orders where tenant_id = $1 limit 1", seeded_tenants.a_id
+    )
+    async with db.tenant_context(seeded_tenants.a_id, "customer", pool=app_pool) as conn:
+        assert (
+            await conn.fetchval(
+                "select count(*) from capacity_pools where tenant_id = $1",
+                seeded_tenants.a_id,
+            )
+            > 0
+        )
+        assert (
+            await conn.fetchval(
+                "select count(*) from capacity_holds where tenant_id = $1",
+                seeded_tenants.a_id,
+            )
+            > 0
+        )
+    async with db.tenant_context(seeded_tenants.a_id, "customer", pool=app_pool) as conn:
+        with pytest.raises(
+            asyncpg.exceptions.InsufficientPrivilegeError, match="row-level security"
+        ):
+            await conn.execute(
+                "insert into capacity_adjustments (tenant_id, pool_id, delta, reason) "
+                "values ($1, $2, 1, 'restock')",
+                seeded_tenants.a_id,
+                pool_id,
+            )
+    async with db.tenant_context(seeded_tenants.a_id, "customer", pool=app_pool) as conn:
+        with pytest.raises(
+            asyncpg.exceptions.InsufficientPrivilegeError, match="row-level security"
+        ):
+            await conn.execute(
+                "insert into capacity_holds "
+                "(tenant_id, order_id, pool_id, quantity, idempotency_key) "
+                "values ($1, $2, $3, 1, 'customer-hold')",
+                seeded_tenants.a_id,
+                order_id,
+                pool_id,
+            )
+    async with db.tenant_context(seeded_tenants.a_id, "tenant_admin", pool=app_pool) as conn:
+        await conn.execute(
+            "insert into capacity_adjustments (tenant_id, pool_id, delta, reason) "
+            "values ($1, $2, 1, 'restock')",
+            seeded_tenants.a_id,
+            pool_id,
+        )
+        await conn.execute(
+            "insert into capacity_holds "
+            "(tenant_id, order_id, pool_id, quantity, idempotency_key) "
+            "values ($1, $2, $3, 1, 'owner-hold')",
+            seeded_tenants.a_id,
+            order_id,
+            pool_id,
         )
 
 
