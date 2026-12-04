@@ -47,6 +47,7 @@ RESERVED_SLUGS = frozenset(
         "settings",
         "signup",
         "terms",
+        "work",
         "www",
     }
 )

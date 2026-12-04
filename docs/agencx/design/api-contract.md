@@ -264,3 +264,29 @@ come from `pricing.engine.compute_quote`, and `unit_price_cents` /
 `line_total_cents` are copied from its `line_items` in the same transaction.
 The order create schema is `extra="forbid"`, so a body carrying money, `state`,
 or `payment_state` is `422`.
+
+## Availability and the calendar (32, slice D)
+
+Both routes are owner-only (`require_owner`) and run inside `tenant_context`;
+RLS is the second boundary. Slots are derived, never stored: the availability
+service reads `availability_rules`, `availability_exceptions`, and live holds.
+
+- `GET /api/schedule?from=&to=` answers the calendar projection: an array of
+  order summaries (the Work-list shape, including `time_mode`, `starts_at`,
+  `ends_at`, and `promise_at`). `from` / `to` are ISO-8601 and default to the
+  next seven days; the span is capped at 31 days. An order appears when
+  `coalesce(starts_at, promise_at)` falls in the range, or when its booked
+  window (`starts_at < to` and `ends_at > from`) overlaps it. Rows are sorted
+  by the coalesced time and capped at 200. Cancelled, declined, and expired
+  orders are absent; a no-show stays. Inputs are normalized to UTC before
+  comparison, so naive bounds are read as UTC and a mixed naive/aware pair is
+  compared, not rejected.
+  `to` not after `from`, or a span over 31 days, is `422`.
+- `POST /api/availability/exceptions` is owner-only JSON:
+  `{pool_id, starts_at, ends_at, kind, note?}` with `kind` in
+  `{"blocked", "extra"}`. It writes one absolute interval on a pool the tenant
+  owns and answers `201` with the created record. An unknown or another
+  tenant's pool is `404`; `kind` outside the closed set, or `starts_at` not
+  before `ends_at`, is `422`. Naive timestamps are treated as UTC. This is the
+  only availability write in the slice; availability reads are a service seam
+  the chat tools use in slice F, with no HTTP route of their own.

@@ -36,3 +36,6 @@ export type ProfileUpdate = Schemas["ProfileUpdate"];
 export type OnboardingKnowledgeBatchResponse =
   Schemas["OnboardingKnowledgeBatchResponse"];
 export type PendingOfferingOutput = Schemas["PendingOffering-Output"];
+// 32 slice D: the calendar projection is the same order summary shape the Work
+// list uses, so the calendar page and the orders board cannot drift.
+export type OrderSummaryResponse = Schemas["OrderSummaryResponse"];

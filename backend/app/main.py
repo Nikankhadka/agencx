@@ -24,6 +24,7 @@ from app.features.onboarding.api import router as onboarding_router
 from app.features.orders.api import router as orders_router
 from app.features.platform.api import router as platform_router
 from app.features.pricing.api import router as pricing_router
+from app.features.scheduling.api import router as scheduling_router
 from app.features.tenants.api import router as tenants_router
 from app.features.tenants.public_api import router as public_router
 from app.llm.dependency import get_embedder_dependency
@@ -217,6 +218,7 @@ app.include_router(pricing_router)
 app.include_router(dashboards_router)
 app.include_router(orders_router)
 app.include_router(leads_router)
+app.include_router(scheduling_router)
 
 
 @app.get("/health", response_model=HealthResponse)

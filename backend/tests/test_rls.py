@@ -175,6 +175,25 @@ async def _seed_tenant(conn: asyncpg.Connection[Any], slug: str, name: str) -> u
         pool_id,
     )
     await conn.execute(
+        """
+        insert into availability_rules
+          (tenant_id, pool_id, weekday, starts_at, ends_at, timezone)
+        values ($1, $2, 0, '09:00', '17:00', 'Australia/Sydney')
+        """,
+        tenant_id,
+        pool_id,
+    )
+    await conn.execute(
+        """
+        insert into availability_exceptions
+          (tenant_id, pool_id, starts_at, ends_at, kind, note)
+        values ($1, $2, now() + interval '1 day', now() + interval '1 day 1 hour',
+                'blocked', 'seed')
+        """,
+        tenant_id,
+        pool_id,
+    )
+    await conn.execute(
         "insert into escalations (tenant_id, conversation_id, reason) values ($1, $2, 'seed')",
         tenant_id,
         conversation_id,
@@ -256,7 +275,7 @@ async def test_tenant_admin_sees_only_own_tenant_everywhere(
     seeded_tenants: SeedTenants,
 ) -> None:
     tables = await _tenant_scoped_tables(superuser_conn)
-    assert len(tables) == 25, f"expected 25 tenant-scoped tables, found {len(tables)}: {tables}"
+    assert len(tables) == 27, f"expected 27 tenant-scoped tables, found {len(tables)}: {tables}"
 
     async with db.tenant_context(seeded_tenants.a_id, "tenant_admin", pool=app_pool) as conn:
         for table, id_col in tables:

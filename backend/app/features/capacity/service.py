@@ -67,7 +67,7 @@ def _hold_ttl(*, acceptance_mode: str, ordering_defaults: dict[str, Any]) -> tim
     return timedelta(minutes=max(minutes, 0))
 
 
-async def _ordering_defaults(conn: db.AppConnection, tenant_id: UUID | str) -> dict[str, Any]:
+async def ordering_defaults(conn: db.AppConnection, tenant_id: UUID | str) -> dict[str, Any]:
     raw = await conn.fetchval(
         "select config->'ordering' from tenant_config where tenant_id = $1", tenant_id
     )
@@ -129,7 +129,7 @@ def _add_pending(
         )
 
 
-async def _requirements(
+async def requirements(
     conn: db.AppConnection, tenant_id: UUID | str, offering_id: UUID
 ) -> list[CapacityRequirement]:
     rows = await conn.fetch(
@@ -293,13 +293,14 @@ async def reserve(
         raise CapacityUnavailable("order_not_found")
     starts_at: datetime | None = order["starts_at"]
     ends_at: datetime | None = order["ends_at"]
-    defaults = await _ordering_defaults(conn, tenant_id)
+    defaults = await ordering_defaults(conn, tenant_id)
     ttl = _hold_ttl(acceptance_mode=str(order["acceptance_mode"]), ordering_defaults=defaults)
     expires_at = moment + ttl
 
     lines = await conn.fetch(
         """
-        select ol.id, ol.quantity, ol.offering_id, o.stock_mode, o.sold_out
+        select ol.id, ol.quantity, ol.offering_id, o.stock_mode, o.sold_out,
+               o.buffer_before_minutes, o.buffer_after_minutes
           from order_lines ol
           left join offerings o
             on o.tenant_id = ol.tenant_id and o.id = ol.offering_id
@@ -317,9 +318,9 @@ async def reserve(
         if offering_id is None:
             continue
         stock_mode = str(line["stock_mode"] or "none")
-        requirements = await _requirements(conn, tenant_id, offering_id)
-        stock_requirements = [r for r in requirements if r.kind == "stock"]
-        interval_requirements = [r for r in requirements if r.kind != "stock"]
+        offering_requirements = await requirements(conn, tenant_id, offering_id)
+        stock_requirements = [r for r in offering_requirements if r.kind == "stock"]
+        interval_requirements = [r for r in offering_requirements if r.kind != "stock"]
 
         if stock_mode == "flag" and bool(line["sold_out"]):
             raise CapacityUnavailable("sold_out")
@@ -341,6 +342,14 @@ async def reserve(
         if interval_requirements:
             if starts_at is None or ends_at is None:
                 raise CapacityUnavailable("time_required", pool_id=interval_requirements[0].pool_id)
+            # A per-unit interval hold protects the offering's buffers as well as
+            # its service window, so it matches the buffered window availability
+            # checks. A per-order requirement is throughput, not a service
+            # interval, and keeps the order's raw window.
+            buffer_before = int(line["buffer_before_minutes"] or 0)
+            buffer_after = int(line["buffer_after_minutes"] or 0)
+            buffered_starts_at = starts_at - timedelta(minutes=buffer_before)
+            buffered_ends_at = ends_at + timedelta(minutes=buffer_after)
             for requirement in interval_requirements:
                 _add_requirement_holds(
                     pending,
@@ -348,8 +357,10 @@ async def reserve(
                     line_id=line["id"],
                     line_quantity=int(line["quantity"]),
                     requirement=requirement,
-                    starts_at=starts_at,
-                    ends_at=ends_at,
+                    starts_at=buffered_starts_at,
+                    ends_at=buffered_ends_at,
+                    per_order_starts_at=starts_at,
+                    per_order_ends_at=ends_at,
                     per_order_seen=per_order_seen,
                 )
 
@@ -443,6 +454,8 @@ def _add_requirement_holds(
     starts_at: datetime | None,
     ends_at: datetime | None,
     per_order_seen: set[tuple[UUID, UUID]],
+    per_order_starts_at: datetime | None = None,
+    per_order_ends_at: datetime | None = None,
 ) -> None:
     if requirement.quantity_per_unit > 0:
         _add_pending(
@@ -467,8 +480,8 @@ def _add_requirement_holds(
             order_line_id=None,
             pool_id=requirement.pool_id,
             quantity=requirement.per_order,
-            starts_at=starts_at,
-            ends_at=ends_at,
+            starts_at=per_order_starts_at if per_order_starts_at is not None else starts_at,
+            ends_at=per_order_ends_at if per_order_ends_at is not None else ends_at,
         )
 
 

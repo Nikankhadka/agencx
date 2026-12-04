@@ -1733,3 +1733,26 @@ and release code.
 **Boundary:** a pool is a quantity plus an optional interval, not a calendar
 system. Slots are derived in slice D and never persisted; the hold is the only
 reservation record. Stock is a simple +/- ledger, not supplier inventory.
+
+## D53: The calendar is a projection
+
+**Decision.** The calendar shows any commitment with a time: `starts_at` for a
+booking, `promise_at` for an asap order, and the same order rows the Work list
+reads. `GET /api/schedule` returns that projection, sorted by the coalesced time
+and excluding cancelled, declined, and expired orders. Slots are derived from
+`availability_rules`, `availability_exceptions`, and live holds at read time and
+are never persisted; `POST /api/availability/exceptions` is the only write in
+the availability surface.
+
+**Why.** One read model means the owner's day view and the Work list cannot
+disagree about what is scheduled, and a deleted or released hold frees its slot
+immediately with no reconciliation job. It also keeps the customer's offer and
+the owner's view on the same truth: the chat asks the availability service, and
+the calendar reads orders that already carry the resulting time.
+
+**Boundary:** the calendar is read-only until slice G adds the Work tabs and
+booking actions. It does not sync with an external calendar, and it does not
+store derived slots; the hold remains the only reservation record. DST choices
+are conservative: a local time in the spring-forward gap is skipped, and the
+repeated fall-back hour is offered once, at `fold=0` (the first occurrence), so
+two runs on the same clock produce the same slots.

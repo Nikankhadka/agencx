@@ -689,7 +689,13 @@ held -> committed -> released
 `held` counts against availability, `committed` is permanent, and `released` /
 `expired` stop counting. The reservation transaction locks every involved pool
 in ascending id order, then writes one hold per line for a per-unit requirement
-and one hold per order for a per-order requirement. The idempotency key is
+and one hold per order for a per-order requirement. A **per-unit interval hold**
+stores the offering's buffered interval (`starts_at - buffer_before` to
+`ends_at + buffer_after`), matching the interval availability checks, so an
+incumbent booking protects its own buffers. A **per-order interval hold** keeps
+the order's raw window: it models throughput (kitchen capacity), not a service
+interval, so buffers do not apply. Stock holds carry whatever window the order
+has and are unaffected. The idempotency key is
 `order_id:order_line_id:pool_id:starts_at`, with an empty line segment for an
 order-level hold. Stock availability is
 `capacity + sum(adjustments.delta) - sum(held.quantity)`; an interval pool
@@ -697,6 +703,60 @@ counts `held` and `committed` rows whose window overlaps. Commit writes one
 `sale` adjustment per stock hold, release after commit writes one `return`
 adjustment per stock hold, and the lazy sweep turns stale `held` rows into
 `expired`.
+
+### Ticket 32, slice D: availability rules and exceptions (migration 0041)
+
+```sql
+create table availability_rules (
+  id              uuid primary key default gen_random_uuid(),
+  tenant_id       uuid not null references tenants(id) on delete cascade,
+  pool_id         uuid not null,
+  weekday         smallint not null check (weekday between 0 and 6),
+  starts_at       time not null,
+  ends_at         time not null,
+  timezone        text not null,
+  effective_from  date,
+  effective_to    date,
+  created_at      timestamptz not null default now(),
+  updated_at      timestamptz not null default now(),
+  check (starts_at < ends_at),
+  foreign key (tenant_id, pool_id) references capacity_pools (tenant_id, id) on delete cascade
+);
+
+create table availability_exceptions (
+  id          uuid primary key default gen_random_uuid(),
+  tenant_id   uuid not null references tenants(id) on delete cascade,
+  pool_id     uuid not null,
+  starts_at   timestamptz not null,
+  ends_at     timestamptz not null,
+  kind        text not null check (kind in ('blocked','extra')),
+  note        text not null default '',
+  created_at  timestamptz not null default now(),
+  check (starts_at < ends_at),
+  foreign key (tenant_id, pool_id) references capacity_pools (tenant_id, id) on delete cascade
+);
+```
+
+Both tables are Shape A. The customer role reads both because the storefront and
+chat derive their bookable times from them, and the owner writes both; staff has
+no availability surface. `weekday` is ISO: 0 is Monday through 6 is Sunday.
+`availability_rules` carries the `touch_updated_at` trigger; an exception is an
+absolute interval with only `created_at`.
+
+**Derived slots.** A slot is never a row. The scheduler resolves the offering's
+pools, reads the ordering defaults for the tenant timezone, slot increment, and
+lead time, walks the weekly rules for each pool, adds `extra` exception windows,
+removes `blocked` intervals, requires the service duration plus both buffers to
+fit, and checks each interval pool with `capacity_service.available` over the
+buffered interval. It returns at most three candidates whose `start` and `end`
+are the service duration, so buffers extend the occupied interval without
+lengthening the offer. The candidate check and the per-unit interval holds
+written by `reserve` both use the buffered interval, so existing bookings and
+new candidates are measured on the same side. DST uses `zoneinfo`: a
+nonexistent local time is skipped and an ambiguous one resolves at `fold=0`.
+Deleting or releasing a hold makes its slot visible again on the next read,
+which is why the calendar can be a pure projection over
+`orders.coalesce(starts_at, promise_at)`.
 
 ## 7. Eval and cost
 
@@ -785,6 +845,9 @@ applied in order by a plain runner (no heavy framework):
 0036_offering_pricing_wording.sql  offerings.pricing_wording - display-only alternative to a fixed price (RF-4)
 0037_conversations_opening_name_asks.sql  conversations.opening_name_asks - persisted preferred-name ask counter (RF-10/D39)
 0038_conversations_resolved_at.sql  conversations.resolved_at - conversation-level resolution marker, cleared by any customer reply (D44/D45)
+0039_selling_modes.sql   orders state/lines, leads, offering ordering axes, quotes lifecycle (ticket 32 slice B)
+0040_capacity_kernel.sql  capacity pools, offering requirements, holds, stock adjustments (ticket 32 slice C)
+0041_availability.sql   weekly availability rules and absolute exceptions (ticket 32 slice D)
 ```
 
 Shipped Agencx migration: `0025_schema_cleanup.sql` (`M-2`,

@@ -770,6 +770,24 @@ entered address so a retry succeeds without restarting onboarding.
 | Escalated (limit only) | EscalationBanner replaces composer-state messaging; conversation stays readable |
 | Error / disconnect | Inline retry in the failed bubble, never a blank screen |
 
+### S4 - Work calendar (32 slice D)
+
+The calendar is a read-only projection over orders with a time. `GET /api/schedule`
+returns the next seven days by default (31-day maximum); the page groups the
+response into day buckets in the tenant timezone from `/api/tenants/me`, so a
+09:00 booking stays on the same local day for an owner in another country.
+
+Each day opens with its label ("Today", "Tomorrow", or "Monday 7 December"),
+then one compact `Card` per commitment: time, reference, status, fulfillment, and
+the engine total through `money.ts`. There is no editing, no booking tool, and no
+new nav entry. With no rows the `EmptyState` names the tenant's Work label
+("No orders scheduled") and falls back to "Work"; the copy never names a
+vertical.
+
+Slice G owns the Work tabs (Board/Calendar/Requests/Products), the four-
+destination nav, and every booking action. Until then `/work` redirects to
+`/work/calendar` and the console nav stays Home, Chats, Business.
+
 ### Tenant console shell (nav re-cut, E-1/E-2)
 
 Nav re-cut to **Home**, **Chats** and **Business** (E-1, D21) - the sidebar at

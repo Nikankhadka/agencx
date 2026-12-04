@@ -171,6 +171,47 @@ async def get_order(
         return await _fetch_order(conn, tenant_id, order_id)
 
 
+async def list_schedule(
+    *,
+    tenant_id: UUID | str,
+    from_: datetime,
+    to: datetime,
+    role: str = "tenant_admin",
+    limit: int = 200,
+) -> list[dict[str, Any]]:
+    """Time-based commitments for the calendar projection.
+
+    An order appears when ``coalesce(starts_at, promise_at)`` falls in the
+    window, or when its booked window overlaps it (a window order that started
+    before ``from_`` but runs into the range). Terminal failures (cancelled,
+    declined, expired) are absent; a no-show stays because the slot was still
+    consumed. The list is capped at 200 rows, which is more than seven days of a
+    small business's diary.
+    """
+    bounded = min(max(limit, 1), 200)
+    async with db.tenant_context(tenant_id, role) as conn:
+        rows = await conn.fetch(
+            f"""
+            select {_ORDER_COLUMNS}
+              from orders
+             where tenant_id = $1
+               and (
+                 (coalesce(starts_at, promise_at) >= $2
+                  and coalesce(starts_at, promise_at) < $3)
+                 or (starts_at < $3 and ends_at > $2)
+               )
+               and state not in ('cancelled', 'declined', 'expired')
+             order by coalesce(starts_at, promise_at) asc
+             limit $4
+            """,
+            tenant_id,
+            from_,
+            to,
+            bounded,
+        )
+    return [_order_row(row) for row in rows]
+
+
 async def create_order(
     *,
     tenant_id: UUID | str,

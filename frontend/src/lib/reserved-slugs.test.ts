@@ -35,6 +35,7 @@ const RESERVED_SLUGS = new Set([
   "settings",
   "signup",
   "terms",
+  "work",
   "www",
 ]);
 

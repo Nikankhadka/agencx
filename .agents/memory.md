@@ -101,6 +101,12 @@
 - **The business profile is kept in two jsonb copies** (2026-08-23, O-9): `tenant_config.config->'profile'` is written once, at onboarding confirm, and `config->'onboarding'.draft` is what the interview accumulates - and what the Booking page and `read_profile` actually read. Anything that edits a profile field must write BOTH (`features/business/service.py::write_profile` does it in one statement); writing one is how they silently diverge. Only `abn`/`gst` have an editor today - the other seven fields are frozen after go-live.
 - **Postgres `now()` is transaction-stable, so same-transaction inserts tie on `created_at`** (2026-10-03, RF-16): the resolution stamp and its optional customer message are written in one transaction, and both would carry the transaction timestamp, leaving their order a tie broken only by `id` (a random uuid). When one row must read after another, write the later one with `now() + interval '1 microsecond'`; do not rely on insert order or `now()` ties.
 
+### Availability and scheduling
+
+- **Derive slots from naive local times, not aware arithmetic** (2026-12-04, 32 slice D): `_localize` round-trips through UTC to reject a wall time that does not exist (spring forward), and ambiguous times resolve at `fold=0`. Adding a `timedelta` to an aware start instead walks both occurrences of the repeated hour and skips the gap invisibly, so the day shows duplicate or missing local times.
+- **`offerings.duration_minutes` is null-or-positive** (2026-12-04, 32 slice D): the 0039 check rejects 0. An offering with no service duration stores NULL; the scheduler treats that as "no slots", not as a zero-length appointment.
+- **Availability reads run as `customer`** (2026-12-04, 32 slice D): `availability_rules` and `availability_exceptions` are Shape A customer-read/owner-write; `check_availability` defaults to the customer role, and only `create_exception` takes the owner role.
+
 ### Frontend
 
 - **The chat catalog page link is customer-surface only** (2026-10-27, D50):
@@ -112,6 +118,7 @@
   shows the bounded card without the link. Do not reintroduce a payload `slug`
   or guess a link target in the owner console.
 - **Next.js 16 has breaking changes** vs training data. Read `frontend/node_modules/next/dist/docs/` before writing frontend code. `middleware.ts` is deprecated -> `proxy.ts`.
+- **A new top-level route is a reserved slug** (2026-12-04, 32 slice D): adding `/work` failed `reserved-slugs.test.ts` until `work` joined `RESERVED_SLUGS` in `backend/app/features/tenants/slug.py` and the mirrored set in that test. Treat a new route directory as a two-file change.
 - **Route groups don't segment URLs**: `(customer)/page.tsx` and `(platform)/page.tsx` collide at `/`. Use proxy.ts rewrite into separate segment directories.
 - **`check:tokens` flags hex-looking patterns** (3-8 hex chars after `#`). Avoid hex-shaped anchor ids (`#added`, `#deface`) - use word anchors (`#faq-billing`).
 - **`next/font/google` (Inter)**: needs network on FIRST build to download + cache fonts; a fully offline first `npm run build` will fail on the font fetch.

@@ -46,11 +46,16 @@ async def _offering(
     stock_mode: str = "none",
     sold_out: bool = False,
     time_mode: str = "none",
+    buffer_before_minutes: int = 0,
+    buffer_after_minutes: int = 0,
 ) -> Any:
     return await conn.fetchval(
         """
-        insert into offerings (tenant_id, name, price_cents, stock_mode, sold_out, time_mode)
-        values ($1, $2, $3, $4, $5, $6) returning id
+        insert into offerings (
+          tenant_id, name, price_cents, stock_mode, sold_out, time_mode,
+          buffer_before_minutes, buffer_after_minutes
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8) returning id
         """,
         tenant_id,
         name,
@@ -58,6 +63,8 @@ async def _offering(
         stock_mode,
         sold_out,
         time_mode,
+        buffer_before_minutes,
+        buffer_after_minutes,
     )
 
 
@@ -250,6 +257,70 @@ async def test_two_concurrent_reservations_for_the_last_interval(
         pool_id,
     )
     assert occupied == 1
+
+
+async def test_interval_hold_covers_the_offering_buffers(
+    app_pool: None, superuser_conn: Any
+) -> None:
+    tenant_id = await _tenant(superuser_conn, "cap-slot-buffers")
+    offering_id = await _offering(
+        superuser_conn,
+        tenant_id,
+        time_mode="slot",
+        buffer_before_minutes=10,
+        buffer_after_minutes=20,
+    )
+    pool_id = await _pool(superuser_conn, tenant_id, "slot", 1, offering_id=offering_id)
+    await _requirement(superuser_conn, tenant_id, offering_id, pool_id)
+    starts_at = datetime(2026, 12, 7, 9, 0, tzinfo=UTC)
+    ends_at = datetime(2026, 12, 7, 9, 30, tzinfo=UTC)
+    order_id = await _draft_order(
+        superuser_conn, tenant_id, offering_id, starts_at=starts_at, ends_at=ends_at
+    )
+
+    assert await _reserve_outcome(tenant_id, order_id) == "ok"
+
+    hold = await superuser_conn.fetchrow(
+        "select starts_at, ends_at from capacity_holds where tenant_id = $1 and order_id = $2",
+        tenant_id,
+        order_id,
+    )
+    assert hold is not None
+    assert hold["starts_at"] == datetime(2026, 12, 7, 8, 50, tzinfo=UTC)
+    assert hold["ends_at"] == datetime(2026, 12, 7, 9, 50, tzinfo=UTC)
+
+
+async def test_per_order_interval_hold_keeps_the_raw_window(
+    app_pool: None, superuser_conn: Any
+) -> None:
+    tenant_id = await _tenant(superuser_conn, "cap-throughput-buffers")
+    offering_id = await _offering(
+        superuser_conn,
+        tenant_id,
+        time_mode="asap",
+        buffer_before_minutes=10,
+        buffer_after_minutes=20,
+    )
+    pool_id = await _pool(superuser_conn, tenant_id, "throughput", 2, offering_id=offering_id)
+    await _requirement(
+        superuser_conn, tenant_id, offering_id, pool_id, quantity_per_unit=0, per_order=1
+    )
+    starts_at = datetime(2026, 12, 7, 9, 0, tzinfo=UTC)
+    ends_at = datetime(2026, 12, 7, 9, 30, tzinfo=UTC)
+    order_id = await _draft_order(
+        superuser_conn, tenant_id, offering_id, starts_at=starts_at, ends_at=ends_at
+    )
+
+    assert await _reserve_outcome(tenant_id, order_id) == "ok"
+
+    hold = await superuser_conn.fetchrow(
+        "select starts_at, ends_at from capacity_holds where tenant_id = $1 and order_id = $2",
+        tenant_id,
+        order_id,
+    )
+    assert hold is not None
+    assert hold["starts_at"] == starts_at
+    assert hold["ends_at"] == ends_at
 
 
 async def test_expired_holds_stop_counting_without_a_write(
