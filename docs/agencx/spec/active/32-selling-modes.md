@@ -1,6 +1,6 @@
 # 32: Selling modes, lead capture, and the order kernel
 
-**Status:** Active - in progress - slice A built on `feat/32-slice-a-selling-mode-inference`; slices B-H not started.
+**Status:** Active - in progress - slice A merged as 786ee96 (2026-11-17); slices B-H not started.
 **Phase 2 area:** Onboarding, lead capture, ordering, booking, quotes, stock, calendar, owner console, payments ledger.
 
 Depends on ticket 29 (source-first onboarding) and ticket 31 (review
@@ -1204,16 +1204,21 @@ Residuals, recorded rather than fixed here:
   inference (the spec's medium-confidence case needs to offer two) and
   `defaults` on the stage card (the Orders timing follow-up writes one).
 
-## ADRs to add
+## ADRs
+
+D51 is recorded in `docs/agencx/design/decisions.md` by this documentation
+commit. D52 and D53 are still to add in their slices.
 
 - **D51: Selling modes are capability presets, not verticals.** The mode is a
   default bundle of six independent axes; the UI branches on capabilities and
   labels, never on a business type.
-- **D52: One order object with capacity holds.** A booking is an order with a
-  time; there is no separate `bookings` table or state machine. Stock, kitchen
-  throughput, slots, and resources are capacity pools behind one hold lifecycle.
-- **D53: The calendar is a projection.** Any commitment with a time appears on
-  the calendar; slots are derived from availability and never persisted.
+- **D52: One order object with capacity holds** (slice C). A booking is an
+  order with a time; there is no separate `bookings` table or state machine.
+  Stock, kitchen throughput, slots, and resources are capacity pools behind one
+  hold lifecycle.
+- **D53: The calendar is a projection** (slice D). Any commitment with a time
+  appears on the calendar; slots are derived from availability and never
+  persisted.
 
 ## Risks
 

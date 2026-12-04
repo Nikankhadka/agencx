@@ -410,6 +410,11 @@ Ported from `#greeting` / `#greeting-h1` and `showMorningBrief()` /
 `addCard(hl, chips, note)` in `agencx-prototype-v6.html`. `addJobRows()` is not
 ported - jobs are Stage 2 and there is nothing behind them.
 
+**The Work heading (32, slice A).** Under the greeting Home prints the tenant's
+own `work` label from `config.ordering.labels` (`/api/tenants/me`), so a cafe
+reads Orders and a barber reads Bookings; slice G rebuilds the console around
+the same block.
+
 **Item kinds in Stage 1 (shipped, E-4)**, each rendered only when its state is
 real: customers waiting on the owner (`/api/conversations`, `needs_attention`),
 knowledge waiting to be saved (`/api/knowledge/records`, `status = draft` - a
@@ -457,10 +462,15 @@ conversation IS the product.
   celebration.
 - **Interview:** the same conversation continues as the onboarding interview.
   It asks the owner's name, then for a website or document (paste a link,
-  attach a file, or skip), then opens a priced review, then asks only the
-  required beats the source did not answer (business name, type, headcount,
-  hours, what they sell) followed by the existing optional beats, then
-  confirms. Business type drives questions from config, never code (I8). The
+  attach a file, or skip), then opens a priced review. Once the source settles
+  and before the first missing required beat, one card confirms the inferred
+  selling mode in the owner's own words, with confirm and change views. The
+  confirm screen reads the stored config back with an Edit affordance rather
+  than repeating the inference sentence, and a correction there is applied in
+  one tap. Then it asks only the required beats the source did not answer
+  (business name, type, headcount, hours, what they sell) followed by the
+  existing optional beats, then confirms. Business type drives questions from
+  config, never code (I8). The
   source is optional and never gates go-live; the source stage carries the Skip
   chip and the name beat recognises the same skip words.
 - **Everyday chat: NOT in Stage 1.** This spec used to say the Chat tab holds

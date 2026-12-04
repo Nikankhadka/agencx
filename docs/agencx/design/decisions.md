@@ -1696,3 +1696,22 @@ resolution.
 **Boundary:** no virtualised or paginated chat list, no per-category deep links,
 and no payload shape change. An owner transcript renders the bounded card
 without the link because `ConversationDetail` carries no tenant slug.
+
+## D51: Selling modes are capability presets, not verticals
+
+**Decision.** The four selling modes - orders, bookings, quotes, products - are
+default bundles over six independent capability axes: `sell`, `schedule`,
+`stock`, `fulfillment`, `acceptance`, `payment`.
+`tenant_config.config.ordering` stores the capabilities and the tenant's label
+map; every screen reads the capabilities and labels, and no screen reads `mode`
+for logic. `mode` selects a default bundle and supplies the copy hint, nothing
+else.
+
+**Why.** The owner confirms how customers buy in their own words, and the app
+then enables only the capabilities the business needs. A second capability - a
+cafe that also takes bookings - is one more axis turned on and one more label,
+with no new `business_type` column and no settings matrix to maintain.
+
+**Boundary:** no code branches on a business vertical. A correction writes the
+capabilities and labels and leaves existing orders untouched. The Settings
+surface that adds a second capability lands in slice G, not in slice A.

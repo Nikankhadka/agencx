@@ -188,3 +188,37 @@ remain private and can be opened later from Home or What you offer.
 
 No unrelated API redesign, new relational entities, or full pricing schema is
 planned; the broader R-3 schema audit stays separate.
+
+## Selling modes (32)
+
+- `GET /api/onboarding/selling-mode/suggestion` is owner-only and answers the
+  deterministic inference over what the source already left behind: the
+  extracted profile, the offerings, their categories, and the document text.
+  The body is `{mode, candidates, capabilities, labels, defaults, confidence,
+  evidence, summary, config}`, where `config` is the stored block or `null`. No
+  source, or a source with no mode signal, returns all four candidates at `low`
+  confidence. No model call, no clock, and no random tie-break: the same
+  material always produces the same suggestion.
+- `GET /api/onboarding/selling-mode` is owner-only and answers
+  `{config, summary}` for the stored `config.ordering`. An unconfirmed tenant
+  is `{config: null, summary: null}`, not a `404`, because the review card has
+  to be able to ask what is there before the owner has answered.
+- `POST /api/onboarding/selling-mode` is owner-only JSON:
+  `{mode, capabilities, labels, defaults?}`. It writes the record's
+  `selling_mode` gate and `tenant_config.config.ordering` in one statement under
+  the same revision compare-and-swap as every other onboarding write, so
+  "asked" and "configured" cannot disagree. It is idempotent on its own body: a
+  retried POST with the same payload returns the state it already produced
+  instead of appending a second reply. `capabilities` is strict (an unknown
+  axis is `422`); `labels` is tolerant (unknown keys are dropped and a missing
+  key takes the neutral default); `defaults` is strict one level down, with a
+  closed key set, so an unknown default key or an out-of-range value is `422`.
+  A confirmed onboarding is not a `409` here: the same route is the correction
+  door, and a live tenant's POST rewrites the config without growing the
+  transcript.
+- `candidates` is additive because it is the list the card offers when the guess
+  is not certain, so a medium or low inference needs no second request.
+- `defaults` is additive because it ships the ordering values the tenant will
+  run on, so the card starts its timing row from the stored value rather than a
+  client-side copy of the constant. A client that predates either field keeps
+  reading `mode`, `capabilities`, `labels`, and `summary` unchanged.
