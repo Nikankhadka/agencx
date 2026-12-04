@@ -1,6 +1,6 @@
 # 32: Selling modes, lead capture, and the order kernel
 
-**Status:** Active - in progress - slices A-D merged (A 786ee96, B a2e318e, C 1f6bbbe, D db01790); slice E built, awaiting review; slices F-H not started.
+**Status:** Active - in progress - slices A-E merged (A 786ee96, B a2e318e, C 1f6bbbe, D db01790, E 4c85c70); slices F-H not started.
 **Phase 2 area:** Onboarding, lead capture, ordering, booking, quotes, stock, calendar, owner console, payments ledger.
 
 Depends on ticket 29 (source-first onboarding) and ticket 31 (review
@@ -1315,21 +1315,23 @@ Residuals, recorded rather than fixed here:
 - No route-level httpx test for `/api/schedule` or the 31-day / `422` guards; the
   pure helper is tested and the service seam covers behavior. E2E is slice H.
 
-### Slice E (built, awaiting review)
+### Slice E (merged)
 
-Built on `feat/32-slice-e-payments-ledger` off `development` at `7361efc`.
-One squashed commit; not merged, so no merge hash is claimed here.
+Merged into `development` on 2026-12-04 as `4c85c70`, fast-forwarded from
+`feat/32-slice-e-payments-ledger` (branched off `development` at `7361efc`).
+One squashed commit.
 
 - `make migrate`: applied `0042_payments.sql` to the dev database.
-- Targeted (post-review): `docker compose run --rm backend pytest
+- Targeted: `docker compose run --rm backend pytest
   tests/test_payments_ledger.py tests/test_rls.py tests/test_orders_service.py
-  tests/test_migrations.py -q` -> 52 passed. `tests/test_payments_ledger.py`
-  collects 12.
+  tests/test_migrations.py -q` -> 62 passed at `4c85c70`.
+  `tests/test_payments_ledger.py` collects 12.
 - `make lint`, `make format-check`, `make typecheck`: green.
 - Full `make test`: 1757 backend passed, 460 frontend passed (46 files).
 - `make build`: Next.js production build compiled successfully; the route table
   includes `/money` and `/[slug]/pay/[token]`.
-- `npm run gen:types` refreshed `frontend/src/lib/api-types.ts`.
+- `npm run gen:types --check` reports the committed `frontend/src/lib/api-types.ts`
+  current.
 
 What landed, in product terms:
 
@@ -1376,9 +1378,10 @@ Delivery notes:
   lock-order deadlock path. `_projection` locks the order before reading the
   ledger, `create_for_order` derives the opening state from the ledger instead
   of hardcoding `deposit_due`, and a zero-total legacy order with no ledger is
-  left untouched. The refund cap is pinned by a test (a 600 payment refunded
-  with 9999 writes 600), and a two-connection concurrency test proves two
-  payments on one order both end paid. The payments RLS policies are explicit
+  left untouched. The per-payment refund cap is pinned by a test (a 600 payment
+  refunded with 9999 writes 600); a two-connection concurrency test exercises
+  the projection race, where the order-first lock is what makes it safe and the
+  test is a guard (see residuals). The payments RLS policies are explicit
   per command: customer/owner select, owner-only insert and update with checks,
   platform-admin select, and no delete policy.
 - `POST /api/payments/{id}/refund` and
@@ -1396,15 +1399,28 @@ Residuals, recorded rather than fixed here:
 - `capabilities.payment` (`now` / `later` / `deposit`) does not change ledger
   creation yet; the ledger shape is driven by `deposit_bps` alone. Slice F or a
   later ticket can make pay-later skip the opening rows.
+- The two-connection concurrency projection test is timing-dependent: it only
+  observes the race when both connections overlap. The order-first lock in
+  every ledger writer is the actual proof; the test is a guard, not the proof.
+- The order-level refund cap term has no direct test. The per-payment cap is
+  tested (a 600 payment refunded with 9999 writes 600); the order term is
+  covered only by the code path and the projection follow-up.
+- Platform-admin read on `payments` is not directly asserted in `test_rls.py`;
+  the customer and owner policies are.
+- `delete` remains granted to the app role on `payments`, while RLS denies every
+  role a delete row. No delete route exists, so the API cannot reach it; it is
+  recorded for a later grant cleanup.
+- The Money screen's Mark paid settles every open row on the order, so the
+  per-payment mark-paid route and the `deposit_paid` state are not reachable
+  from the UI until slice G. Each state list is also capped at 200 rows with no
+  pagination until G.
 - The Money nav entry and the four-destination nav land with slice G.
-- The pay token is the payment UUID. A signed token replaces it when provider
-  payment links arrive (slice F).
+- The pay page token is the payment UUID, not a signed token. Slice F replaces it
+  with the hosted link when provider payment links arrive.
 - The customer chat payment card and the read-only order page land with slice F.
 - The owner's refund action has an API route but no button on `/money`; the
   slice's screen contract names only Mark paid.
-- The Money screen reads each state separately, but each read is still capped
-  at 200 rows, so a single state is capped at 200; pagination per state arrives
-  with the console pass in slice G.
+- No screenshots at 360 or 1024 yet; the visual pass lands with slices G and H.
 
 ## ADRs
 
